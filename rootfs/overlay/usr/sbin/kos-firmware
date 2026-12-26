@@ -1,0 +1,10 @@
+#!/bin/sh
+# Called by uevent for every device message of the kernel, with the message as variables.
+# The kernel calls mdev when a driver wants a file, and mdev hands it over. But while the Kindle wakes
+# from sleep it may not start programs yet, and just then the wifi driver asks for the first file of
+# its chip. That call is lost, the message is not: it waits here. Without this, no wifi after a sleep.
+[ "$ACTION $SUBSYSTEM" = "add firmware" ] && [ -n "$FIRMWARE" ] || exit 0
+L=/sys$DEVPATH/loading
+# mdev needs a moment when it was called
+for i in 1 2 3 4; do usleep 250000; [ "$(cat $L 2>/dev/null)" = 0 ] || exit 0; done
+exec mdev

@@ -1,0 +1,14 @@
+Icons: Phosphor Icons, package @phosphor-icons/core 2.1.1
+  https://github.com/phosphor-icons/core
+  https://registry.npmjs.org/@phosphor-icons/core/-/core-2.1.1.tgz   (checksum compared with the one npm publishes)
+  Licence: MIT, Copyright (c) 2023 Phosphor Icons
+  "bold" for menus, bars and buttons, "fill" for the categories.
+  The drawings are unchanged. Only the word currentColor became #000000, because the reader's SVG program does not
+  know that word. make-icons.py does it and names which drawing stands for what.
+
+The swyr mark in the title bar (icons/swyr.logo.png): the author's own logo, cut out of brand/screens/sleep.png in this repository.
+
+Letters: Inter, already put on the Kindle by brand/ (patch 1-swyr-fonts.lua). Nothing new here.
+
+Reading program: KOReader v2026.07.1, https://github.com/koreader/koreader, AGPL-3.0. Not changed.
+  Test copy: koreader-linux-arm64-v2026.07.1.tar.xz from the releases there, the same version as on the Kindle.

@@ -1,0 +1,43 @@
+#!/bin/sh
+# kos-shutdown reboot | poweroff      stop everything cleanly, then do it
+# Detaches first, because whoever asked (KOReader, an ssh session) is about to be stopped.
+# Whatever hangs on the way, the restart comes: after 90 seconds it is forced.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+what="${1:-reboot}"
+if [ "$2" != now ]; then setsid "$0" "$what" now </dev/null >>/run/kos/log/shutdown.log 2>&1 & exit 0; fi
+cd /
+finish() {
+	if [ ! -e /run/kos/on-device ]; then echo "clean, $what now" >>/data/log/shutdown.log; return; fi
+	busybox "$what" -f -n
+	sleep 15
+	busybox reboot -f -n
+	sleep 15
+	echo 1 >/sys/devices/platform/mxc_wdt.0/wdog_rst	# the chip resets itself
+}
+( sleep 90; [ -e /run/kos/on-device ] && finish ) &
+
+: >/run/kos/stopping			# drive mode and kos-tend end when they see it
+sleep 1
+: >/run/kos/usb-host			# the reader service stays down
+sv -w 10 force-stop /etc/service/reader
+LUN=/sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file
+[ ! -e $LUN ] || echo >$LUN		# take the drive back from a computer
+i=0					# and let drive mode end, it would mount the drive again
+while [ -s /run/kos/usb-drive ] && kill -0 "$(cat /run/kos/usb-drive)" 2>/dev/null && [ $i -lt 30 ]; do i=$((i + 1)); sleep 1; done
+sv -w 5 force-stop /etc/service.first/wifi
+for s in $(ls -r /etc/rc.d/S*); do [ -x "$s" ] && timeout 20 "$s" stop; done
+for s in /etc/service/*; do sv -w 5 force-stop "$s"; done
+timeout 10 swyr-screen "$([ "$what" = reboot ] && echo boot || echo shutdown)"
+hwclock -u -w
+kos-health stopping
+timeout 20 sync
+# The books partition must be let go: the stock system uses it next.
+i=0
+until kos-storage umount; do
+	i=$((i + 1)); [ $i -le 5 ] || { echo "books partition still busy, making it read only"; mount -o remount,ro /mnt/us; break; }
+	for m in /opt/koreader /mnt/us; do grep -q " $m " /proc/mounts && fuser -km $m >/dev/null 2>&1; done
+	sleep 1
+done
+timeout 20 sync
+[ -e /run/kos/on-device ] && mount -o remount,ro /data 2>/dev/null
+finish

@@ -1,0 +1,51 @@
+CHECKLIST: what the reader has to do, with the swyr look off and on
+Run by test/run.sh in the Linux build of the same KOReader version (v2026.07.1), 758 x 1024, grey, 212 dpi,
+on a copy of the owner's settings, with the example folders. Each action is a tap, hold or swipe on the thing itself. After each one the
+words on the screen and the state of the reader (folder, book, page, type size, bookmarks ...) are written down.
+Passed = the action did what is said here, and the list with the look on equals the list with it off, but for the look.
+
+ 1  start: the library shows the 7 categories
+ 2  open Art
+ 3  go back with the "up" row
+ 4  open Cooking
+ 5  open Fiction
+ 6  open Music
+ 7  open Reference, and turn to its second page if it has one
+ 8  open Science
+ 9  open Travel, back with the home icon
+10  hold a category: its menu opens, tap beside it: closed
+11  hold a book: its menu opens
+12  book information from that menu
+13  the plus menu
+14  select mode on, one book chosen, select mode off
+15  each tab of the top menu in the library
+16  sort by: list opens, "name (natural sorting)" chosen, then "name" again
+17  display mode: classic list, then grid of covers, then list with covers again
+18  history opens and closes
+19  favorites, empty, opens and closes
+20  dictionary lookup typed in the library: one word
+21  file search: a word from a title finds the book
+22  wifi menu: network opens, switch off, on
+23  sleep screen setting opens
+24  the swyr entry: send books over wifi says what it has to say
+25  brightness: light dialog opens, plus one, closes
+26  open a book
+27  page forward, three times
+28  page back
+29  top menu in the book, every tab
+30  bottom menu in the book, every tab
+31  type size one bigger
+32  font face: list opens, another font chosen
+33  margins: one step wider
+34  contents: opens, a chapter chosen
+35  bookmark set with a tap in the corner, listed under bookmarks
+36  hold one word: the dictionary explains it
+37  hold two words: the menu for a selection opens, dictionary explains both
+38  highlight two words, listed under bookmarks
+39  search in the book: finds, next match
+40  book status page
+41  go to page
+42  back to the library, in the folder of the book
+43  history now shows the book; opened from there it is on the page it was left on
+44  exit menu: restart, the reader comes back in the library
+45  exit menu: exit, the reader ends with code 0

@@ -1,0 +1,59 @@
+HOW THIS KINDLE IS DIVIDED AND HOW IT STARTS
+Kindle Paperwhite 1 Wi-Fi, board celeste, platform yoshime3, firmware 5.6.1.1. The numbers were read from this very device on
+2026-12-24 (read only) and agree with Amazon's bootloader source, except the chip's own boot area, which Linux cannot see here.
+
+AREAS (name | device node | first byte | size in bytes | role | source). Partition 0 of the chip is 1967128576 bytes long.
+bootloader | no node on this kernel (hardware boot area 1 of the chip) | 0 | 122880 | first program after power on: Amazon U-Boot 2009.08. Never written by any script here | /Users/owner/kindle-build/kernel/read/uboot/include/asm-arm/arch-mx50/mx50_yoshi_board.h (table partition_info, "prod"); /Users/owner/kindle-tmp/kindle-os-install/device/ro1.txt (boot_partition:0x48 = boot area 1, 2048 KB)
+bist | no node on this kernel (hardware boot area 1 of the chip) | 122880 | 262144 | second bootloader image with the hardware tests and fastboot. Never written | /Users/owner/kindle-build/kernel/read/uboot/include/asm-arm/arch-mx50/mx50_yoshi_board.h ("bist"); /Users/owner/kindle-build/kernel/read/uboot/include/configs/imx50_yoshime3.h
+idme | no node on this kernel (hardware boot area 1 of the chip) | 258048 | 5120 | serial number, mac, board number, and bootmode, which decides what starts. The source gives this place inside the bist range. Never written | /Users/owner/kindle-build/kernel/read/uboot/include/asm-arm/arch-mx50/mx50_yoshi_board.h ("userdata" and nvram_info); /Users/owner/kindle-build/kernel/read/uboot/include/configs/imx50_yoshime3.h
+mbr | /dev/mmcblk0 (before the partitions) | 0 | 1024 | partition table with four entries | /Users/owner/kindle-build/kernel/read/uboot/include/asm-arm/arch-mx50/mx50_yoshi_board.h ("mbr"); /Users/owner/kindle-tmp/kindle-os-install/device/ro1.txt (first sector)
+idme-staging | /dev/mmcblk0 (before the partitions) | 258048 | 5120 | mailbox: Linux leaves a new boot mode here and the bootloader copies it to idme at the next start. Empty on this Kindle. Never written | /Users/owner/kindle-build/kernel/read/uboot/common/cmd_idme.c (line 193 on); /Users/owner/kindle-tmp/kindle-os-install/device/ro1.txt (all zero)
+main-kernel | /dev/mmcblk0 (before the partitions), blocks 65 to 3648 of 4096 bytes | 266240 | 14680064 | main kernel, a legacy uImage, uncompressed, load and entry address 0x70008000. The only slot stage B writes. With stage B it holds the gate, Amazon's kernel and ours, see kernel/gate/GATE.txt, BYTE LAYOUT | /Users/owner/kindle-build/kernel/read/uboot/include/asm-arm/arch-mx50/mx50_yoshi_board.h ("kernel"); /Users/owner/kindle-tmp/kindle-os-install/device/ro1.txt (header read, md5 of the first 1184 blocks is Amazon's 5.6.1.1 kernel)
+diags-kernel | /dev/mmcblk0 (before the partitions), blocks 3649 to 7232 | 14946304 | 14680064 | kernel of the diagnostics system, same format, 4608576 bytes used. Read for a backup, never written | /Users/owner/kindle-build/kernel/read/uboot/include/asm-arm/arch-mx50/mx50_yoshi_board.h ("diags_kernel"); /Users/owner/kindle-tmp/kindle-os-install/device/ro1.txt (header read)
+waveform | /dev/mmcblk0 (before the partitions), stock mounts it at /mnt/wfm through a loop device | 29626368 | 3928064 | small FAT volume with the waveform of this very e-ink panel. Only read | /Users/owner/kindle-build/fw/stock/usr/sbin/wfm_mount; /Users/owner/kindle-tmp/kindle-os-install/device/ro1.txt (FAT header read)
+p1 | /dev/mmcblk0p1 | 33554432 | 367001600 | main system, ext3, read only in use, 42.6 MB free. Stage A does not touch it, stage B adds one driver folder | /Users/owner/kindle-build/fw/stock/etc/default/layout; /Users/owner/kindle-tmp/kindle-os-install/device/ro1.txt
+p2 | /dev/mmcblk0p2 | 400556032 | 67108864 | diagnostics system, ext3, made in 2012. Not in Amazon's update files. Read for a backup, never written or mounted | /Users/owner/kindle-build/fw/stock/etc/default/layout; /Users/owner/kindle-build/kernel/read/uboot/include/asm-arm/arch-mx50/mx50_yoshi_board.h ("diags"); /Users/owner/kindle-tmp/kindle-os-install/device/ro1.txt
+p3 | /dev/mmcblk0p3 | 467664896 | 67108864 | /var/local, ext3, read and write: settings, the jailbreak, the login, our boot switch. 26.9 MB free | /Users/owner/kindle-build/fw/stock/etc/default/layout; /Users/owner/kindle-build/fw/stock/etc/upstart/filesystems_var_local.conf; /Users/owner/kindle-tmp/kindle-os-install/device/ro1.txt
+p4 | /dev/mmcblk0p4 | 534773760 | 1432354816 | the USB drive with the books. Has its own small partition table, the FAT32 volume starts 8192 bytes in. 992.9 MB free | /Users/owner/kindle-build/fw/stock/etc/default/layout; /Users/owner/kindle-tmp/kindle-os-install/device/ro1.txt; /Users/owner/kindle-tmp/kindle-os-install/device/ro3.txt (mntus.params)
+
+WHERE THE BOOTLOADER LOOKS
+It reads the word bootmode from idme. Source: /Users/owner/kindle-build/kernel/read/uboot/board/imx50_yoshi/imx50_yoshi.c, check_boot_mode (line 905).
+  main, or anything unknown   starts the kernel at byte 0x41000 (main-kernel)
+  diags                       starts the kernel at byte 0xE41000 (diags-kernel), which uses partition 2
+  fastboot                    starts the bist image and waits for commands on the USB cable
+  factory                     on power: switches to diags. Without power: stops
+This Kindle says main (/Users/owner/kindle-tmp/kindle-os-install/device/ro1.txt).
+It checks the uImage checksums. If they are wrong it stops at a prompt on the serial line. It does not look at any button, does
+not count failed starts, and never tries the other kernel (/Users/owner/kindle-build/kernel/read/uboot/common/main.c, /Users/owner/kindle-build/kernel/read/uboot/common/cmd_bootm.c).
+
+KERNEL
+Name 2.6.31-rt11-lab126. 4849664 bytes with padding, 1184 blocks. md5 898a5d0d2c0903643b1149c1f134be89, the same file as
+/Users/owner/kindle-build/fw/uImage from Amazon's update. Its built in start-up program (recovery-util, unpacked in
+/Users/owner/kindle-build/work/initramfs) checks the partition table and looks for an update on the drive, then hands over
+to partition 1. Our own kernel does not have that program. The stock kernel has no kexec and no /proc/config.gz of its own (kernel/kexec/
+brings a module for it, so prove-kernel.sh can start our kernel without writing it; source: /Users/owner/kindle-build/src/pwkernel/arch/arm/configs/imx50_yoshime3_defconfig).
+
+FROM POWER ON TO AMAZON'S FRAMEWORK (all jobs in /Users/owner/kindle-build/fw/stock/etc/upstart, compared with the device: only
+kindle-owner-ssh.conf, kindle-owner-usb.conf and kmc.conf were added, nothing was changed. One line was added to /etc/crontab/root.)
+ 1 chip boot program, loads the bootloader from boot area 1
+ 2 bootloader, reads bootmode, starts the main kernel
+ 3 kernel, recovery-util, then /sbin/init on partition 1 (upstart 0.6.6)
+ 4 system.conf               /proc, /sys, /dev, /var in RAM, device manager
+ 5 system_cramfs_loopbacks   small packed folders, uses loop devices 2 to 7
+ 6 modules.conf              USB drive driver, then fuse
+ 7 filesystems.conf          waits for the fuse driver
+ 8 filesystems_var_local     mounts partition 3 on /var/local, then runs /var/local/system/fixup and waits for it   <== OUR PLACE
+ 9 display.conf              screen
+10 filesystems_userstore     mounts the books drive
+11 dbus, lab126              Amazon's services. The owner login (port 2223) starts here
+12 x, lab126_gui, framework  Amazon's reader
+13 kmc.conf                  the jailbreak's own job
+
+EARLIEST PLACE FOR A SCRIPT OF OURS
+Step 8, on a partition that is ours to write, without changing any stock file. No Amazon service, no screen driver and no books drive
+is active yet, so everything needed is still free. On this Kindle a script is already there: the jailbreak bridge, revision 19426, 27790 bytes,
+md5 6be5f8ade232a9eb7ef3befb2f9b0934. install-a.sh keeps it, runs it first, and uninstall-a.sh puts it back.
+The diagnostics system runs the same file, so the switch does nothing unless the main system was started.
+Trap for stage B: step 7 needs the fuse driver built for the running kernel. A new kernel without its drivers on partition 1 stops at step 7
+and never reaches step 8. The index file of the drivers must be made with the Kindle's own depmod: tested here in a container, the
+stock modprobe cannot use the index our build machine writes. install-b.sh does both and checks both.

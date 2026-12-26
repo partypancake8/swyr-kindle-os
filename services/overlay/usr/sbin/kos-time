@@ -1,0 +1,46 @@
+#!/bin/sh
+# Clock and time zone.   kos-time start | stop | sync | zone [NAME]
+# The zone name is kept in /data/tz; /etc/TZ is what the reader service and logins read.
+# Files come from /usr/share/zoneinfo. When a law changes the rules, put the new file in
+# /data/zoneinfo under the same name (say Europe/Berlin): from the next start on it takes its place.
+Z=/usr/share/zoneinfo
+LAST=/data/last-time		# the time of the last sleep (kosd), stop or answer of a time server
+own_zones() {
+	[ -d /data/zoneinfo ] || return 0
+	( cd /data/zoneinfo && find . -type f ) | while read -r f; do
+		f="${f#./}"
+		[ -f "$Z/$f" ] && [ "$(head -c 4 "/data/zoneinfo/$f")" = TZif ] && ! grep -q " $Z/$f " /proc/mounts || continue
+		mkdir -p "$(dirname "/run/kos/zoneinfo/$f")"
+		cp "/data/zoneinfo/$f" "/run/kos/zoneinfo/$f" && mount --bind "/run/kos/zoneinfo/$f" "$Z/$f"
+	done
+}
+note() { date +%s 2>/dev/null >$LAST.new && [ -s $LAST.new ] && mv -f $LAST.new $LAST; }
+use() { echo "$1" >/etc/TZ; ln -sf "$Z/$1" /etc/localtime; TZ="$1"; export TZ; }
+case "${1:-}" in
+	start)
+		own_zones
+		zone="$(cat /data/tz 2>/dev/null)"
+		[ -n "$zone" ] && [ -f "$Z/$zone" ] || zone=UTC
+		use "$zone"
+		hwclock -u -s 2>/dev/null
+		# a clock that lost its time (empty battery) would break statistics and KOReader's own copies:
+		# never start before this file was made, nor before the last sleep or stop
+		t="$(cat $LAST 2>/dev/null)"
+		case "$t" in ''|*[!0-9]*|???????????*) t=0 ;; esac
+		[ "$t" -ge 1798000000 ] && [ "$t" -lt 2145900000 ] || t=1798000000
+		[ "$(date +%s)" -ge "$t" ] || date -s "@$t" >/dev/null
+		;;
+	stop) hwclock -u -w; note; exit 0 ;;
+	sync)	# asked for at every new address, and by kos-tend until it has worked once
+		timeout 40 ntpd -n -q -p pool.ntp.org || exit 1
+		: >/run/kos/clock-set
+		hwclock -u -w; note
+		echo "clock set: $(date)" ;;
+	zone)
+		if [ -z "${2:-}" ]; then cat /data/tz 2>/dev/null || echo UTC; exit 0; fi
+		case "$2" in *..*|/*) exit 1 ;; esac
+		[ -f "$Z/$2" ] || { echo "no such zone: $2" >&2; exit 1; }
+		echo "$2" >/data/tz.new && mv /data/tz.new /data/tz && use "$2"
+		;;
+	*) echo "usage: kos-time start|stop|sync|zone [NAME]" >&2; exit 2 ;;
+esac

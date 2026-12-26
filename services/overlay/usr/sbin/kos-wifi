@@ -1,0 +1,220 @@
+#!/bin/sh
+# Wi-Fi: driver, wpa_supplicant and DHCP. Needs no KOReader. Called by the wifi service (kos-wifi-keep,
+# at every start), by kosd and by the liblipclua module.
+#   up | down | suspend | resume | scan | disconnect
+#   connect HEX_SSID | save HEX_SSID HEX_PASSWORD (or -) | forget HEX_SSID
+#   results | status | saved          (print, for liblipclua)
+#   failed                            has the chip failed since the start? (asked by kos-wifi-keep)
+#   again                             start wpa_supplicant afresh, the driver stays (same)
+#   renew [deaf]                      the driver too, in one step (same). deaf: only if a scan hears no network
+#   up keep                           as up, but not while the Kindle is about to sleep or sleeps (same)
+# /run/kos/wifi-off and wifi-parted exist while someone has switched wifi off or left the network on
+# purpose: kos-wifi-keep then leaves it alone. wifi-resume exists while wifi is off for a sleep.
+#   event IF CONNECTED|DISCONNECTED   (from wpa_cli)
+# Saved networks: /data/wifi/networks, one "HEX_SSID HEX_PASSWORD" per line, "-" for an open network.
+# The position in that file is the wpa_supplicant network id.
+IF=wlan0
+R="${KOS_ROOT:-}"
+DIR="$R/data/wifi"; NETS="$DIR/networks"
+RUN="$R/run/kos"; CONF="$RUN/wpa_supplicant.conf"
+CTRL="$RUN/wpa"
+FW=/opt/ar6k/target/AR6003/hw2.1.1/bin
+mkdir -p "$DIR" "$RUN"
+# Only when it is wrong: this runs every few seconds for years, and each chmod is a write to the storage chip.
+case "$(stat -c %a "$DIR" 2>/dev/null)" in *700) ;; *) chmod 700 "$DIR" ;; esac
+
+log() { echo "$(date '+%F %T') kos-wifi: $*" >&2; }
+cli() { wpa_cli -p "$CTRL" -i "$IF" "$@" 2>/dev/null; }
+present() { [ -d "$R/sys/class/net/$IF" ]; }
+unhex() { printf "$(printf %s "$1" | sed 's/../\\x&/g')"; }
+stop_pid() {	# only the exact process we started
+	[ -f "$RUN/$1.pid" ] || return 0
+	kill "$(cat "$RUN/$1.pid")" 2>/dev/null
+	rm -f "$RUN/$1.pid"
+}
+
+write_conf() {
+	umask 077
+	{
+		echo "ctrl_interface=$CTRL"
+		echo "ap_scan=1"
+		[ -f "$NETS" ] && while read -r ssid key; do
+			[ -n "$ssid" ] || continue
+			echo "network={"
+			echo "	ssid=$ssid"
+			echo "	scan_ssid=1"
+			if [ "$key" = - ] || [ -z "$key" ]; then echo "	key_mgmt=NONE"
+			elif [ "${#key}" -eq 128 ]; then echo "	key_mgmt=WPA-PSK"; echo "	psk=$(unhex "$key")"
+			else echo "	key_mgmt=WPA-PSK"; echo "	psk=\"$(unhex "$key")\""; fi
+			echo "}"
+		done <"$NETS"
+	} >"$CONF.new"
+	mv "$CONF.new" "$CONF"
+	umask 022
+}
+net_id() { awk -v s="$1" '$1 == s { print NR - 1; exit }' "$NETS" 2>/dev/null; }
+
+dhcp_stop() {
+	stop_pid udhcpc
+	ifconfig "$IF" 0.0.0.0 2>/dev/null
+}
+
+# The chip. Amazon's own service (wifid of 5.6.1.1, read from its machine code) is the model:
+#   off     stops wpa_supplicant, then unloads the driver, and only while the chip is awake
+#   sleep   keeps the driver. It cuts the chip's power itself and starts it again on waking, and the
+#           address is all zeros until the chip is back
+# A driver whose chip has failed is never unloaded: done once on the Kindle, it restarted on the spot.
+# Such a chip only comes back with the next start, so nothing is tried again before that. It may have
+# died without a word, so before every unloading it has to answer a scan (kos-wifi-ask).
+FAILED="$RUN/wifi-failed"	# in RAM, gone with the next start
+ready() { present && [ "$(cat "$R/sys/class/net/$IF/address" 2>/dev/null)" != 00:00:00:00:00:00 ]; }
+failed() {
+	[ ! -e "$FAILED" ] || return 0
+	dmesg 2>/dev/null | awk '/Loading Atheros ar6003|WiFi chip powered on/ { bad = 0 }
+		/target asserted|Target Not Available|bmi_get_config failed/ { bad = 1 } END { exit !bad }' || return 1
+	: >"$FAILED"		# the kernel's log is small, soon these lines are gone
+}
+give_up() { : >"$FAILED"; log "$1, wifi needs a restart"; return 3; }
+unload() { timeout 60 modprobe -r ar6003 || give_up "driver did not unload"; }
+
+radio_off() {
+	stop_pid wpa_event
+	dhcp_stop
+	cli terminate >/dev/null
+	stop_pid wpa_supplicant
+	! present || ifconfig "$IF" down 2>/dev/null
+}
+# The restart's own order ("down" from S50wifi) finds the mark of kos-shutdown there from the beginning. An
+# order that was under way before keeps its hands off the driver from then on, and lets go of the lock.
+uptime_s() { cut -d. -f1 /proc/uptime; }
+atstop=; [ ! -e "$RUN/stopping" ] || atstop=$(uptime_s)
+late() { [ -z "$atstop" ] && [ -e "$RUN/stopping" ]; }
+heard=
+ask() {		# the networks a scan returns, in $heard. The chip has 20 s to answer, and one missing answer may be
+	# chance: asked twice. Not at a restart: S50wifi is ended after 20 s. The wait for the lock and the
+	# question get 14 of them, the rest is for switching off
+	ifconfig "$IF" up 2>/dev/null
+	if [ -n "$atstop" ]; then heard=$(kos-wifi-ask "$IF" $((atstop + 14 - $(uptime_s)))) && return
+	else
+		heard=$(kos-wifi-ask "$IF" 20) && return
+		log "no answer from the chip, asking once more"
+		for i in 1 2 3 4 5; do late || sleep 1; done
+		if late; then heard=; log "a restart has begun, not asked again"; return 1; fi
+		heard=$(kos-wifi-ask "$IF" 20) && return
+	fi
+	heard=; give_up "the chip does not answer"
+}
+down_well() {	# only a chip that has just answered loses its driver
+	radio_off
+	if late; then log "a restart has begun, the driver is left to it"; return 1
+	elif [ -n "$heard" ] && ready && ! failed; then unload; elif present; then log "the chip is not well, its driver stays loaded"; fi
+}
+down() { ! ready || failed || ask; down_well; }	# asked first, while the chip is awake
+
+# The driver afresh, for kos-wifi-keep. All under one lock, so that no sleep can begin in between.
+DAY=86400 MOST=4	# by itself not more than 4 times in 24 hours: every load can fail, and then wifi is off
+renew() {
+	[ ! -e "$RUN/wifi-resume" ] && [ ! -e "$RUN/wifi-off" ] && [ ! -e "$RUN/wifi-parted" ] && [ ! -e "$RUN/stopping" ] || return 0	# changed meanwhile
+	if present; then
+		if failed; then log "the chip has failed, wifi needs a restart"; return 3; fi
+		! ready || ask || return
+		now=$(cut -d. -f1 /proc/uptime)
+		n=$(awk -v t=$((now - DAY)) '$1 > t' "$RUN/wifi-renewed" 2>/dev/null | wc -l)
+		if [ "$1" = deaf ] && [ "${heard:-0}" -gt 0 ]; then log "a scan hears $heard networks, the driver stays"; radio_off
+		elif [ "$n" -ge $MOST ]; then log "the driver was loaded afresh $n times today, it stays now"; radio_off
+		else echo "$now" >>"$RUN/wifi-renewed"; down_well || return; fi
+	fi
+	up
+}
+
+up() {
+	if [ -e "$RUN/stopping" ]; then log "a restart has begun, nothing is switched on"; return 1; fi
+	if failed; then log "the chip has failed, wifi needs a restart"; return 3; fi
+	if ! present; then
+		kind=wfo
+		case "$(cat "$R/proc/board_id" 2>/dev/null)" in 009*|015*) kind=wan ;; esac
+		timeout 60 modprobe ar6003 "board_data_file=$FW/yoshime3/celeste/$kind/AR6003_${kind}_calfile.bin" \
+			bmienable=1 wlaninitmode=3 enable_diversity=1 || { give_up "driver did not load"; return; }
+	fi
+	i=0; while ! ready; do i=$((i + 1)); [ $i -le 80 ] || { give_up "the chip did not start"; return; }; usleep 250000; done
+	if ! cli ping | grep -q PONG; then
+		stop_pid wpa_supplicant
+		write_conf
+		ifconfig "$IF" up
+		wpa_supplicant -B -D wext -i "$IF" -c "$CONF" -P "$RUN/wpa_supplicant.pid" 9>&- || { log "wpa_supplicant did not start"; radio_off; return 1; }
+		i=0; while ! cli ping | grep -q PONG; do i=$((i + 1)); [ $i -le 20 ] || { log "wpa_supplicant is silent"; radio_off; return 1; }; usleep 250000; done
+	fi
+	if ! { [ -f "$RUN/wpa_event.pid" ] && kill -0 "$(cat "$RUN/wpa_event.pid")" 2>/dev/null; }; then
+		wpa_cli -p "$CTRL" -i "$IF" -B -P "$RUN/wpa_event.pid" -a "$R/usr/sbin/kos-wifi-event" 9>&-
+	fi
+}
+
+# One change at a time: the wifi service, kosd and the shutdown all call this. Programs that stay
+# running are started with 9>&- so that they do not keep the lock.
+case "${1:-}" in
+	up|down|suspend|resume|scan|connect|disconnect|again|renew|save|forget)
+		exec 9>"$RUN/wifi.lock"
+		# Never without the lock: a driver load cut in two leaves a failed chip. Everyone gives up after more
+		# than the longest change (renew: 45 s to ask, 60 to take the driver out, 60 to load it, 25 to start). A sleep too:
+		# kosd sees that the lock is still held, refuses the sleep and orders it anew with the next try.
+		# This has to be longer than kosd waits for the order (120 s, t_wifi). At a restart 4 s: see ask.
+		limit=240; [ -z "$atstop" ] || limit=4
+		timeout $limit flock 9 || { log "$1: another change does not end, nothing done"; exit 1; } ;;
+esac
+
+case "${1:-}" in
+	up) [ "$2" != keep ] || [ ! -e "$RUN/wifi-resume" ] || exit 0
+		rm -f "$RUN/wifi-resume" "$RUN/wifi-off" "$RUN/wifi-parted"; up ;;
+	down) rm -f "$RUN/wifi-resume"; : >"$RUN/wifi-off"; down ;;
+	again) [ -e "$RUN/wifi-resume" ] || [ -e "$RUN/wifi-off" ] || [ -e "$RUN/wifi-parted" ] || { radio_off; up; } ;;
+	renew) renew "$2" ;;
+	# the mark also when the driver is not there just now: whoever would load it next sees the sleep then
+	suspend) [ -e "$RUN/wifi-off" ] || : >"$RUN/wifi-resume"; ! present || radio_off ;;
+	resume) if [ -f "$RUN/wifi-resume" ]; then rm -f "$RUN/wifi-resume"; if present || [ -s "$NETS" ]; then up; fi; fi ;;
+	scan)
+		up || exit 1
+		i=0
+		until cli scan | grep -q OK; do i=$((i + 1)); [ $i -le 20 ] || break; usleep 500000; done
+		sleep 3
+		i=0; while [ "$(cli scan_results | wc -l)" -lt 2 ] && [ $i -lt 14 ]; do i=$((i + 1)); usleep 500000; done
+		;;
+	connect)
+		id="$(net_id "$2")"
+		[ -n "$id" ] || { log "network is not saved"; exit 1; }
+		rm -f "$RUN/wifi-off" "$RUN/wifi-parted"
+		up || exit 1
+		cli select_network "$id" >/dev/null
+		;;
+	disconnect) : >"$RUN/wifi-parted"; cli disconnect >/dev/null; dhcp_stop ;;
+	save|forget)
+		case "$2$3" in *[!0-9a-f-]*|'') log "bad argument"; exit 1 ;; esac
+		umask 077
+		new() { [ ! -f "$NETS" ] || awk -v s="$2" '$1 != s' "$NETS"; [ "$1" != save ] || echo "$2 ${3:--}"; }
+		new "$@" 2>/dev/null >"$NETS.new"; sync
+		if [ "$(new "$@" | sha256sum)" != "$(sha256sum <"$NETS.new")" ]; then	# no room for all of it
+			rm -f "$NETS.new"
+			log "$1: the list of networks could not be written, the old one stays"
+			kos-notice "The wifi network could not be saved, the settings storage is full."
+			exit 1
+		fi
+		mv "$NETS.new" "$NETS"
+		write_conf
+		cli reconfigure >/dev/null
+		exit 0
+		;;
+	failed) failed ;;
+	results) cli scan_results ;;
+	status) present && cli status ;;
+	saved) [ -f "$NETS" ] && cat "$NETS"; exit 0 ;;
+	event)
+		case "$3" in
+			CONNECTED)
+				cli enable_network all >/dev/null	# "connect" had switched the others off
+				stop_pid udhcpc
+				udhcpc -i "$IF" -b -t 8 -T 3 -A 10 -p "$RUN/udhcpc.pid" -s /usr/share/udhcpc/default.script -x "hostname:swyr-reader"
+				;;
+			DISCONNECTED) dhcp_stop ;;
+		esac
+		;;
+	*) echo "usage: kos-wifi up|down|suspend|resume|scan|connect|disconnect|again|renew|save|forget|failed|results|status|saved" >&2; exit 2 ;;
+esac

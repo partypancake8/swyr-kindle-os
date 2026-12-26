@@ -1,0 +1,108 @@
+#!/bin/sh
+# The system's init. Runs as process 1 with our own kernel, or as an ordinary
+# process under the stock kernel's idle upstart (stage A). Either way it owns the
+# device from here on. See PATHS.txt for the boot contract.
+# Three homes for the same files: a copy in RAM beside an image file on the books
+# partition (stages A and B, described by /run/kos/boot.env), or the system
+# partition itself (stage C, no boot.env, root mounted read only).
+#
+# The order matters: a root login over the cable and wifi, and the watchdog that goes
+# back to stock, are started first and run on their own. Nothing below them can stop them.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+umask 022
+
+RAM=/run/rescue/settings-in-ram		# exists: nothing written to /data is kept
+mounted() { grep -q " $1 " /proc/mounts 2>/dev/null; }
+say() { echo "init: $*"; [ -e /run/kos/on-device ] && echo "kos: $*" >/dev/kmsg; return 0; }
+step() { echo "$(cut -d' ' -f1 /proc/uptime) $*" >>/run/kos/boot-order; say "$*"; }
+
+[ -e /proc/self ] || mount -t proc proc /proc
+[ -d /sys/class ] || mount -t sysfs sysfs /sys 2>/dev/null
+# Should this start hang before the service "probation" runs, the chip's watchdog ends it: our kernel
+# feeds it for 300 more seconds, probation says "always" (kernel/RESCUE.txt). Amazon's has no such file.
+F=/sys/devices/platform/mxc_wdt.0/mxc_wdt_kernel_feed; [ ! -e $F ] || echo 300 >$F
+mkdir -p /run /tmp /data /mnt/us /root
+[ -e /run/kos ] || mounted /run || mount -t tmpfs -o mode=755,size=16m tmpfs /run
+mkdir -p /run/kos/img /run/kos/log /run/lock /var/log
+chmod 1777 /tmp; chmod 700 /root
+
+# Is this the Kindle, or a test on another machine? Only the Kindle gets its
+# kernel settings and device nodes changed.
+if grep -q 'MX50 YOSHIME' /proc/cpuinfo || [ -d /sys/devices/platform/fsl-usb2-udc ]; then : >/run/kos/on-device; fi
+
+if [ -e /run/kos/on-device ]; then
+	mount -t tmpfs -o mode=755,size=512k tmpfs /dev
+	mknod -m 600 /dev/console c 5 1
+	mknod -m 666 /dev/null c 1 3
+	mknod -m 600 /dev/kmsg c 1 11
+	mkdir -p /dev/pts /dev/shm /dev/input
+	echo /sbin/mdev >/proc/sys/kernel/hotplug
+	mdev -s
+	ln -s /proc/self/fd /dev/fd
+	mount -t devpts devpts /dev/pts
+	mount -t tmpfs -o size=16m tmpfs /dev/shm
+	echo 10 >/proc/sys/kernel/panic
+	echo 1 >/proc/sys/kernel/panic_on_oops
+	echo 4160 >/proc/sys/vm/min_free_kbytes
+	echo 5 >/proc/cpu/alignment
+	echo ondemand >/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+	hwclock -u -s
+fi
+
+# On the system partition: keep it read only, put what changes in RAM or on partition 3.
+if [ -e /run/kos/on-device ] && [ ! -r /run/kos/boot.env ]; then
+	mkdir -p /run/kos/etc /run/kos/p3
+	cp -a /etc/. /run/kos/etc/ && mount --bind /run/kos/etc /etc
+	mount -t tmpfs -o mode=1777,size=32m tmpfs /tmp
+	mount -t tmpfs -o size=4m tmpfs /var/log
+	mount -t tmpfs -o mode=700,size=4m tmpfs /root
+	# The rescue system in the kernel looks at partition 3 first. When it could not open it, /data is
+	# in RAM already: keep that, and leave the partition alone (kernel/RESCUE.txt).
+	[ -e $RAM ] || { mount -t ext3 -o rw,noatime /dev/mmcblk0p3 /run/kos/p3 && mkdir -p /run/kos/p3/kindle-os && mount --bind /run/kos/p3/kindle-os /data; }
+	mounted /data || { mount -t tmpfs -o size=8m tmpfs /data; mkdir -p ${RAM%/*}; : >$RAM; }
+	# 0 when that sector cannot be read or says nothing: kos-storage asks again at each try. In here the start may not end.
+	off=$(od -An -tu4 -j454 -N4 /dev/mmcblk0p4 2>/dev/null | tr -dc 0-9)
+	cat >/run/kos/boot.env <<-EOF
+	KOS_STAGE=C
+	KOS_USERDEV=/dev/mmcblk0p4
+	KOS_USEROFF=$((${off:-0} * 512))
+	KOS_USERLOOP=/dev/loop0
+	KOS_IMGLOOP=
+	KOS_IMAGE=
+	EOF
+fi
+
+M=/lib/modules/$(uname -r)
+if [ -e /run/kos/on-device ] && [ -d "$M" ] && [ ! -s "$M/modules.dep" ]; then
+	cp -r "$M" /run/kos/modules && mount --bind /run/kos/modules "$M" && depmod -a
+fi
+ifconfig lo 127.0.0.1 up 2>/dev/null
+
+# The login: sshd, cable network, wifi, probation. In a supervisor of its own.
+( while :; do runsvdir /etc/service.first; sleep 1; done ) </dev/null &
+step "login services started"
+
+mkdir -p /data/ssh /data/log /data/wifi
+[ -e /run/kos/on-device ] && hostname -F /etc/hostname
+if [ -s /data/tz ]; then cp /data/tz /etc/TZ; fi
+for f in /data/log/*.log; do
+	[ -f "$f" ] && [ "$(wc -c <"$f")" -gt 300000 ] && { tail -c 100000 "$f" >"$f.new"; mv -f "$f.new" "$f"; }
+done
+
+run_rc() { for s in "$@"; do [ -x "$s" ] || continue; timeout 90 "$s" start || say "$s failed or took too long"; done; }
+# The screen next, so the boot picture shows as early as it can.
+run_rc /etc/rc.d/S0* /etc/rc.d/S1*
+step "screen done"
+
+[ ! -e $RAM ] || kos-notice "The settings storage could not be opened. swyr runs, but settings are not kept until it is repaired."
+# Storage the boot stage did not mount already. Checked first, for a limited time. When a drive
+# does not open, kos-reader says so on the screen and waits for it.
+if [ -r /run/kos/boot.env ]; then
+	kos-storage mount check || say "books partition did not mount"
+fi
+step "books partition done"
+
+run_rc /etc/rc.d/S[2-9]*
+: >/run/kos/init-done
+step "starting the other services"
+exec runsvdir /etc/service

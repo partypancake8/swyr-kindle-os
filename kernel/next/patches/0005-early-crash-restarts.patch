@@ -1,0 +1,44 @@
+A crash before the power chip's driver is there ends in a restart, not switched off (gate/GATE.txt, OFF, case 1).
+Nothing here is exported or in a header, so modules built before it still fit.
+--- a/arch/arm/mach-mx5/system.c
++++ b/arch/arm/mach-mx5/system.c
+@@ -334,6 +334,30 @@
+ extern void gpio_watchdog_reboot(void);
+ 
+ /*
++ * swyr: the pin that gpio_watchdog_reboot() pulls means OFF to the power chip, and only the alarm set just before switches the
++ * Kindle on again. Before the power chip's driver is there no alarm can be set: a crash that early ended switched off, until
++ * somebody pressed the button. So then the chip's own time is used, 3 seconds, without the pin: bit 3 (WDT) stays clear.
++ */
++static int power_chip_answers(void)
++{
++	unsigned int v = 0;
++
++	return pmic_read_reg(REG_MEM_A, &v, 0xffffff) == PMIC_SUCCESS && (v & (1 << 1));
++}
++
++static void chip_reboot(void)
++{
++	void __iomem *wdog = IO_ADDRESS(WDOG1_BASE_ADDR);
++
++	__raw_writew(0x0573, wdog);
++	__raw_writew(0x0577, wdog);
++	__raw_writew(0x5555, wdog + 2);
++	__raw_writew(0xAAAA, wdog + 2);
++	while (1)
++		;
++}
++
++/*
+  * This function resets the system. It is called by machine_restart().
+  *
+  * @param  mode         indicates different kinds of resets
+@@ -352,6 +376,8 @@
+ 
+ 	//see also mx50_yoshi.c, ../../drivers/rtc-mxc_v2.c, ../../drivers/arcotg_udc.c
+ 	pmic_write_reg(REG_MEM_A, (1 << 1), (1 << 1));	
++	if (!power_chip_answers())
++		chip_reboot();
+ #endif
+ 
+ #ifdef CONFIG_MXC_PMIC_MC34708

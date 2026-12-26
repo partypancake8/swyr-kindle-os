@@ -1,0 +1,17 @@
+Follows "INTERFACE FOR brand/" in PATHS.txt. assemble.sh, kos-adapt and kos-first-run already copy all of it.
+
+screens/*.png                 to /usr/share/swyr/
+    boot.png                  first thing once the screen driver is up, and while restarting (swyr-screen boot)
+    shutdown.png              last thing before power off (swyr-screen shutdown); e-ink keeps it with the power off
+    updating.png              while a KOReader update is unpacked (swyr-screen updating)
+    sleep.png                 drawn by KOReader at every sleep, the same picture as boot.png
+screens/*.raw                 not needed when fbink draws the PNG. Same pixels, one byte each, 0 black, 255 white, 758 bytes
+                              per row, 1024 rows, no header. The frame buffer's line is longer: write row by row, step by its line_length.
+system/                       over the root filesystem, KEEP SYMLINKS (cp -a): etc/hostname, os-release, motd, issue, and
+                              usr/share/swyr/koreader-sleep, -off, -restart, one link each into the pictures above.
+                              KOReader picks a random picture from a folder, so each has its own.
+koreader/overlay/             over /opt/koreader (fonts/swyr/). koreader/fonts is only a link to it, so the core holds one copy.
+koreader/first-run.lua        once per installation, after rootfs' first-run.lua, KOReader not running. Needs keys.lua beside it.
+                              By hand: koreader/apply-settings.sh [SETTINGS_FILE]. Old file kept as settings.reader.lua.before-swyr.
+koreader/user-patches/*.lua   to /mnt/us/koreader/patches/, both files.
+Rebuild the pictures: python3 brand/render.py (on the Mac). Check: brand/check.sh.

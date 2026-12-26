@@ -1,0 +1,34 @@
+#!/bin/busybox sh
+# flash-kernel FILE    ("-" reads it from standard input)
+# Writes a kernel (uImage) into the main kernel slot, byte 0x41000 of the storage
+# chip, and reads it back. Refuses anything damaged, foreign or too big.
+DISK=${KOS_DISK:-/dev/mmcblk0}
+SLOT=14680064			# up to the diagnostics kernel at 0xE41000
+WINDOW=$((0x7F8000))		# more than this the bootloader overwrites while copying
+no() { echo "nothing written: $*"; exit 1; }
+f=$1
+[ -n "$f" ] || { echo "usage: flash-kernel FILE   (or - for standard input)"; exit 2; }
+[ -n "$KOS_DISK" ] || grep -q 'MX50 YOSHIME' /proc/cpuinfo || no "this is not a Paperwhite 1"
+if [ "$f" = - ]; then f=/tmp/kernel.in; head -c $((SLOT + 1)) >$f; fi
+[ -s "$f" ] || no "no such file: $f"
+size=$(stat -c %s "$f")
+[ "$size" -le $SLOT ] || no "$size bytes is bigger than the kernel slot ($SLOT)"
+h=$(od -An -v -tx1 -N32 "$f" | tr -d ' \n')
+case $h in 27051956*) ;; *) no "not a kernel image (uImage)" ;; esac
+[ "$(echo "$h" | cut -c33-48)" = 7000800070008000 ] && [ "$(echo "$h" | cut -c57-64)" = 05020200 ] || no "a kernel image, but not for this Kindle"
+len=$((0x$(echo "$h" | cut -c25-32))); crc=$(echo "$h" | cut -c49-56)
+[ $((len + 64)) -le "$size" ] || no "the file is cut short"
+[ $((len + 64)) -le $WINDOW ] || no "$((len + 64)) bytes is more than the bootloader can load ($WINDOW)"
+[ "$(tail -c +65 "$f" | head -c $len | crc32 | cut -c1-8)" = "$crc" ] || no "the file is damaged (checksum)"
+want=$(sha256sum <"$f")
+# while this file exists the rescue system does not restart or switch off by itself
+echo "A kernel is half written. Do not switch off or restart. Log in and run flash-kernel again." >/run/hold
+for try in 1 2 3; do
+	dd if="$f" of="$DISK" bs=4096 seek=65 conv=notrunc 2>/dev/null; sync
+	[ -n "$KOS_DISK" ] || echo 3 >/proc/sys/vm/drop_caches
+	[ "$(dd if="$DISK" bs=4096 skip=65 count=$(((size + 4095) / 4096)) 2>/dev/null | head -c "$size" | sha256sum)" = "$want" ] &&
+		{ rm -f /run/hold; echo "kernel written and read back: $size bytes, sha256 ${want%% *}"; exit 0; }
+	echo "try $try: what was read back differs"
+done
+echo "THE KERNEL SLOT IS NOT GOOD. Do not restart. Run this again."
+exit 1

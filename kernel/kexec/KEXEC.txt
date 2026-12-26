@@ -1,0 +1,177 @@
+KEXEC: STARTING OUR KERNEL WITHOUT FLASHING IT
+
+Amazon's kernel stays in its slot. A module and a small program put our uImage into memory and jump into it, from Amazon's
+running system. Nothing is written to the kernel slot, so every restart brings Amazon's kernel back, also a forced one.
+It starts the same bytes that would be flashed later: the program checks the uImage header and both checksums, the module checks the
+copy in memory once more.
+
+
+USE, ON THE KINDLE, AS ROOT, UNDER AMAZON'S SYSTEM
+
+  kexec-boot --check uImage     loads the module and the kernel, checks everything, unloads. Stops and starts nothing
+  kexec-boot uImage             starts it. A file RESCUE goes on the books drive first, so our kernel stays in its rescue
+                                system and waits for a login over the cable. `leave-rescue` there removes the file and
+                                restarts, and that restart is Amazon's kernel
+  kexec-boot --system uImage    starts it and lets it go on to the system on partition 1
+  kexec-boot --chip             no kernel, no jump: tests whether the chip's watchdog restarts this Kindle. DO THIS BEFORE THE FIRST JUMP
+  kexec-boot --chip-result      after that restart: was it the chip? Code 0 only for yes
+
+kexec-boot, kos-kexec and kos_kexec.ko must lie in one folder. /Users/owner/kindle-os/install/prove-kernel.sh
+runs all this from the Mac.
+
+What you see when it works: the screen goes blank, the USB network disappears and comes back, and the login answers as in kernel/RESCUE.txt.
+When it does not:
+- it hangs before our kernel's watchdog driver starts: the chip's watchdog restarts the Kindle by itself after at most 90 seconds
+- it crashes later: it restarts by itself after 10 seconds
+- it hangs later, before or in rescue: the chip's watchdog restarts it, at most 250 seconds after our kernel's driver started, or 260 after
+  rescue stopped getting on (kernel/RESCUE.txt, A START THAT CRASHES OR HANGS). Once the system on partition 1 was started, it has
+  300 seconds to say that its services run; without that the chip restarts it, at most 430 seconds after the hand-over. Later that
+  system's own limits have to do it. Only a kernel older than rescue 3 needs the power button here (up to 40 seconds)
+- a driver of Amazon's kernel crashes before the jump: it restarts after 10 seconds
+- a step before the jump fails: it restarts within 30 seconds
+- a step before the jump gets stuck, or a driver's shutdown hangs in the jump: it restarts by itself after 240 to 260 seconds
+All of them end in Amazon's kernel. How far this side got: /var/local/kexec-boot.log. After a watchdog restart `dmesg | grep '#'` may also
+show the last lines our kernel printed: both kernels keep a copy in the top 16 KB of memory, which the bootloader leaves alone.
+Delete the file RESCUE from the books drive if it is left over. Amazon's system ignores it.
+
+
+HOW A STUCK KEXEC-BOOT ENDS
+
+Amazon's driver feeds the chip's watchdog every 10 seconds for ever (drivers/watchdog/mxc_wdt.c:118-123), so before the jump the chip ends
+nothing by itself. An ordinary reboot goes through every driver's shutdown (kernel/sys.c, kernel_restart_prepare), the same way as the jump,
+and can hang in the same place. So both the guard (240 seconds, started first) and a step that gives up (10 seconds, in which its last words
+are written out beside it) end like this:
+  last words on partition 3        reboot -n -f, without writing files out first
+  last words not there             first a write to /sys/devices/platform/mxc_wdt.0/wdog_rst, which tells the chip to restart (mxc_wdt.c:320-344: one
+                                   register, no storage, no other driver), then reboot -n -f. Only a restart by the chip makes Amazon's kernel show its
+                                   old messages again, see LAST WORDS. The guard always ends this way
+  20 seconds later, in both cases  wdog_rst again and again. It waits in a process of its own that starts no program any more
+The file wdog_rst is in Amazon's source, its name is in the stock 5.6.1.1 kernel image, and Amazon's own reboot_on_hang ends in it
+(etc/upstart/functions:335). kexec-boot refuses to start when it is not there.
+
+
+LAST WORDS
+
+1. /var/local/kexec-boot.log on partition 3. The log so far is copied there before the disks go read only. After that partition 3 has to be made
+   writable again:
+     mount -n -o remount,rw /dev/mmcblk0p3 /var/local
+   THE DEVICE MUST BE NAMED. Given only the folder, Amazon's mount takes the old options out of /etc/mtab, which is a link to /proc/mounts, and
+   hands them to ext3. One is "relatime", ext3 does not know it and refuses: `EXT3-fs: Unrecognized mount option "relatime" or missing value`.
+   The first chip test on the Kindle ended that way, without a word (kernel/CHIP-DIAG1.txt).
+2. The kernel's own memory, for when partition 3 does not come back. Every step after the services goes to /dev/kmsg as well, as "kos: ...". Amazon's
+   kernel keeps its last 16 KB of messages at the top of memory and shows them about 20 seconds into the next start, each with a # in front, in
+   dmesg and /var/log/messages. Only after a restart by the chip, not after an ordered one or a crash (drivers/rtc/rtc-mxc_v2.c). Tried on the Kindle.
+
+
+KEXEC-BOOT --CHIP
+
+Everything that ends a hang in the jump rests on the chip. This tests it with Amazon's kernel alive: the same steps as a start up to the
+jump (services stopped, drivers unloaded, disks read only), then the watchdog gets 5 seconds. Amazon's driver feeds only every 10, so the chip
+must restart the Kindle within 16 seconds. If it does not within 60, the watchdog gets its 127 seconds back, "gave up" is written, and it
+restarts as described above.
+There is no way from here into the jump: no kernel is given, copied or loaded (one left from before is deleted), the second half runs under
+another name, --now-chip, and its last step does not return.
+Before: a file BOOT_STOCK on the books drive, or swyr starts afterwards and not Amazon's system. No file RESCUE is made or removed.
+Call: sh kexec-boot --chip         code 0 = it begins, the connection ends some seconds later. Another code = nothing was stopped
+The record, /var/local/kexec-boot.log. The old one is deleted first. Last line after a good test:
+  chip: armed rtc=SECONDS boot=ID         the clock /sys/class/rtc/rtc0/since_epoch and the start it belongs to, written just before
+  gave up: REASON                         follows or stands alone when the script made the restart itself
+"armed" without "gave up" is not enough: a script stuck between the two would look the same after the guard's restart. So read it with
+Call: sh kexec-boot --chip-result  in the first start after it, before anything else is started with kexec-boot. It changes nothing.
+It may take until 90 seconds after the start: it waits for what Amazon's kernel says about the restart.
+Ask within 45 seconds of the start all the same: it reads the clock first, and Amazon's system sets that clock at about 48.
+  chip: PASSED, Amazon's kernel says reset=WORD, this start began N seconds after the record
+                                                                  code 0. N is at most 45; the guard, a crash and "gave up" take 60 or more
+  chip: NOT PROVEN, why                                           code 1. Before it the last words in the kernel's memory, if there are any
+Amazon's kernel is the second witness. It says reset=user_reboot for every restart a program orders and for every crash, because both set a mark
+in the power chip (arch/arm/mach-mx5/system.c:354) that the watchdog cannot set. With that word, or none, it is NOT PROVEN. "gave up" in the
+kernel's memory is NOT PROVEN as well. So a script that gives up right after the record does not count, although it restarts after 10 seconds.
+A restart by wdog_rst reads reset=hard on this Kindle. Which word a watchdog that runs out leaves, watchdog or hard, is not known yet, so the
+result names the word and does not insist on one.
+A crash within the test is not taken for the chip either: just before the record is written the restart after a crash is set from 10 to 60
+seconds, too late to count. Only the chip itself can cut them short, once it counts the 5 seconds.
+
+
+WHAT HAPPENS, IN ORDER
+
+ 1. Checks: root, board, exact kernel version, room in memory, checksums. Everything is copied to memory first.
+ 2. cron stops, because the spare login's job in it would load the USB driver again. Then Amazon's services stop the way its own shutdown
+    stops them (upstart jobs x and lab126).
+ 3. g_ether, g_file_storage and ar6003 are unloaded. The USB controller driver has no shutdown function of its own, but removing the
+    gadget stops the controller. After this no USB or Wi-Fi hardware writes to memory by itself.
+ 4. The CPU goes to full speed. When idle, this board runs its memory from a 24 MHz clock, and a new kernel takes for granted the
+    full speed the bootloader leaves. The module then switches the memory bus up, checks that it is up, and restarts instead of
+    jumping if it is not. This is very likely why the 2012 attempt on the Kindle Touch worked only while charging.
+ 5. All files are written out and every disk is made read only. If one stays writable, it restarts instead.
+ 6. The watchdog gets 90 seconds. It cannot be switched off on this chip, which here is an advantage.
+ 7. The kernel's normal restart preparation runs: every driver's shutdown, the e-ink controller powered down.
+ 8. Interrupts off, caches written back and off, memory translation off, copy to 0x70008000, jump. r0 = 0, r1 = 2955 (the
+    machine number u-boot passes for this board), r2 = 0x70000100.
+ 9. The parameter list there has the same entries in the same order as u-boot's lib_arm/bootm.c: serial, boot mode, revision, board
+    id, MAC addresses, self test result, memory. The values are read from the running kernel, which got them from u-boot. The
+    command line is compiled into our kernel, as it is when u-boot starts it.
+
+
+WHY THE MODULE WILL LOAD ON THE RUNNING KERNEL
+
+All of this is checked by kernel/check.sh against the kernel and the 23 modules inside Amazon's 5.6.1.1 update:
+- the version string "2.6.31-rt11-lab126 mod_unload ARMv7 " is byte for byte the same as in every stock module, and the device
+  reports 2.6.31-rt11-lab126
+- it is compiled from Amazon's source with Amazon's config and the same compiler release. The module structure has the same size
+  (292 bytes) with the start and stop functions at the same places
+- all functions it links to are exported by the stock kernel image itself, and it uses only relocation kinds stock modules use
+- symbol checksums: there are none to compare. Amazon built without CONFIG_MODVERSIONS, so neither the kernel nor any stock
+  module carries them, and the kernel does not ask
+- 19 functions and variables that are not exported are looked up by name in the kernel's own symbol table while loading. Each is in
+  the stock image exactly once. If one were missing, the module refuses to load and nothing has happened
+The stock kernel really has no kexec of its own: none of its functions are in the image.
+
+
+TESTED IN EMULATION
+
+On QEMU's Cortex-A8 board, with our kernel source, ramdisk, this module, this program and this script: kernel 1 started kernel 2 from a
+uImage, that one started kernel 3 from a zImage, that one kernel 4 through kexec-boot. After every start the login answered, and after
+the first a 20 MB read from the storage was right. Board id, serial, MAC, revision and boot mode arrived unchanged. A disk with a file
+open for writing was made read only. Loading, unloading and loading again leaves no memory behind. --check leaves nothing loaded.
+The ends of a stuck start and --chip ran there as well, under Amazon's watchdog driver on a made up chip (test/kexec-cases.sh, run by
+check.sh): the chip fires, the chip does nothing, a driver's shutdown that never ends, a crash before the jump.
+That board runs rescue's BusyBox 1.36. Amazon's is 1.17.1 and knows less, for example no grep -E, so test/kexec-amazon.sh runs both halves of
+kexec-boot in Amazon's own root with Amazon's shell and programs, and gives every guard the thing it must refuse.
+For that board the names of the CPU speed and watchdog files, the board and version checks and the command line were swapped, and the
+bus functions were stand-ins. Log: /Users/owner/kindle-tmp/kindle-os-kernel/kx.log
+
+
+NOT PROVABLE WITHOUT THE KINDLE
+
+- that the module loads there. `kexec-boot --check` answers this without stopping anything, so do it first
+- that the real chip restarts the Kindle, by its time and by wdog_rst: `kexec-boot --chip` answers the first. That the clock runs on
+  through it. If not, --chip-result says NOT PROVEN, never PASSED
+- storage that is really stuck, and unloading the real Wi-Fi driver
+- the caches of the real CPU: QEMU does not model them. A mistake there shows as a hang at the jump
+- the memory clock step, the watchdog restart, and whether the e-ink, eMMC, touch and Wi-Fi chips accept being started a second time.
+  A failure in one of those drivers under kexec does not prove it would fail after a normal start
+And what kexec cannot show at all: the start by the bootloader. After kexec, parts of the hardware were already set up by Amazon's
+kernel. That the bootloader takes our uImage rests on its source and on our header being like the stock one. So a pass here removes
+most of the risk of the first flash, not all of it.
+The one way with no such risk: never flash. Leave Amazon's kernel in the slot and let it start ours by kexec at every start. That costs
+a longer start and keeps every failure recoverable with the case closed.
+
+
+WHAT OTHERS DID
+
+- Kindle Touch, 2012 (https://www.mobileread.com/forums/showthread.php?t=172582): same kernel family, kexec built in, worked, but only
+  while charging. See step 4.
+- Kindle 4 (https://github.com/fread-ink/fread-ink): kexec used to start test kernels on the same chip as ours.
+- Paperwhite 3 (https://www.mobileread.com/forums/showthread.php?p=3890786): kexec missing as here. With a rebuilt kernel the jump hung.
+  Another chip (i.MX6), and it shows a hang is a realistic outcome.
+- kexec as a module exists for newer 64-bit kernels (https://github.com/crosbreaker/kexec). It does not fit 2.6.31, so this one is
+  written from kernel/kexec.c and machine_kexec.c of our own source.
+- "Hardboot" on Android (https://lists.ubuntu.com/archives/kernel-team/2012-November/022356.html): a real reset between the two kernels, for
+  devices whose hardware does not start twice. It needs a change in the kernel that the bootloader starts, so flashing. Not
+  possible here without the risk we want to avoid.
+
+
+FILES
+
+kexec-boot (runs on the Kindle), kos-kexec and kos_kexec.ko (built), build.sh (makes both, in Docker), build-inside.sh, Kbuild,
+kos_kexec_main.c, kos_kexec_stub.S, kos_kexec_abi.h, kos-kexec.c

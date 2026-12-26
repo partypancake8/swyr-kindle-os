@@ -1,0 +1,15 @@
+#!/bin/sh
+# Every ssh login ends up here after the key was accepted (dropbear -c). Notes that a login
+# from another machine works, then runs what was asked for. Must never stand in the way.
+case "${SSH_CONNECTION%% *}" in
+''|127.*|::1) ;;
+*) setsid kos-health login "${SSH_CONNECTION%% *}" </dev/null >/dev/null 2>&1 & ;;
+esac
+# Local time: the saved zone, or the image's own. The login may be older than either setting.
+for f in /data/tz /etc/TZ; do
+	read -r z <$f && [ -f "/usr/share/zoneinfo/$z" ] && { TZ="$z"; export TZ; break; }
+done 2>/dev/null
+cd /root 2>/dev/null || cd /
+[ -z "$SSH_ORIGINAL_COMMAND" ] || exec /bin/sh -c "$SSH_ORIGINAL_COMMAND"
+[ ! -t 1 ] || cat /etc/motd 2>/dev/null
+exec /bin/sh -l

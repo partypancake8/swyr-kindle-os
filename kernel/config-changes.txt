@@ -1,0 +1,42 @@
+# Our differences from Amazon's board config (arch/arm/configs/imx50_yoshime3_defconfig).
+# Format: OPTION=value, or OPTION=n to switch off. Applied by build-inside.sh, then
+# "make oldconfig" settles the dependents. Everything not listed stays as Amazon had it.
+
+# Identity: own version string, so stock modules and ours can never be mixed up.
+LOCALVERSION="-kos"
+# /proc/config.gz, so the running kernel can always say what it was built with.
+IKCONFIG_PROC=y
+
+# Amazon's own line with "panic=10" added: after a crash the Kindle restarts by itself instead of standing still.
+CMDLINE="consoleblank=0 rootwait ro ip=off root=/dev/mmcblk0p1 quiet eink=fslepdc video=mxcepdcfb:E60,bpp=8,x_mem=4M mem=256M user_debug=0x1 panic=10"
+
+# Off: only for the 3G models and Amazon's modem service. This device is Wi-Fi only.
+WAN=n
+PPP=n
+MX50_YOSHIME_PROXIMITY=n
+USB=n
+USB_SERIAL=n
+# Off: Amazon factory and lab use (NFS boot), kernel profiling.
+NFS_FS=n
+NETWORK_FILESYSTEMS=n
+LATENCYTOP=n
+SCHEDSTATS=n
+
+# On: what a small system with KOReader wants without loading modules first.
+NLS_UTF8=y
+NLS_ASCII=y
+INPUT_UINPUT=y
+EXT4_FS=y
+# USB serial console as a third way in besides USB network and USB disk.
+USB_G_SERIAL=m
+# 64 KB kernel log instead of 16 KB, so a full boot fits.
+LOG_BUF_SHIFT=16
+
+# The way in over the USB cable, inside the kernel (see RESCUE.txt): our ramdisk, and
+# the USB controller and cable network built in instead of modules. The USB drive and
+# the serial console stay modules (patches/0003 makes that mix possible).
+INITRAMFS_SOURCE="/w/ramdisk/list"
+USB_GADGET=y
+USB_ARC=y
+USB_ETH=y
+USB_FILE_STORAGE=m

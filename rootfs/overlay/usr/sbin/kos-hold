@@ -1,0 +1,60 @@
+#!/bin/sh
+# For a job over the login that must not find the Kindle asleep half way: no sleep for so many seconds.
+#   on NAME SECONDS [WHY]    at the beginning of the job, 6 hours at most. Again with the same NAME: the time counts anew
+#   off NAME                 at its end. Other jobs' holds stay, and sleep comes back with the last one
+#   status                   a line for each hold, or "off"
+#   tidy                     for kosd: takes away what has run out
+# NAME is of letters, digits, ".", "_" and "-", and not a number. Without it ("on SECONDS WHY", "off") all such callers
+# share one hold, a second "on" never shortens it, and "off" leaves the ones with a name alone.
+# Nothing in swyr sets it, sleep is as it was set. The marks are in /run, so a restart clears them, and each runs out by
+# itself when its job forgets it. While one is there the button, the cover and the reader's timer only show the picture;
+# programs, wifi and logins stay up. Two locks: kosd looks at the marks before every step of a sleep, and the kernel's
+# own switch is covered with a read only file, so that an order from a login is refused too.
+MARKS=/run/kos/hold			# a file for each job, "END WHY", END in seconds of /proc/uptime. The folder goes with the last
+SWITCH=/sys/power/state COVER=/run/kos/hold-cover
+covered() { grep -q " $SWITCH " /proc/mounts; }
+# A program that has the switch open keeps an ordinary umount from working (-l does not mind it)
+uncover() { while covered; do umount $SWITCH 2>/dev/null || umount -l $SWITCH || return 1; done; }
+now() { cut -d. -f1 /proc/uptime; }
+end_of() { read -r end why 2>/dev/null <"$1"; case "$end" in ''|*[!0-9]*) end=0 ;; esac; }
+tidy() {
+	t=$(now)
+	for m in $MARKS/*; do [ ! -e "$m" ] || { end_of "$m"; [ "$end" -gt "$t" ] || rm -f "$m"; }; done
+	rmdir $MARKS 2>/dev/null
+	[ -d $MARKS ] || uncover
+}
+status() {
+	t=$(now) any=
+	for m in $MARKS/*; do
+		[ -e "$m" ] || continue
+		end_of "$m"; [ "$end" -gt "$t" ] || continue
+		any=1; echo "on: no sleep for $((end - t)) s more. $why [${m##*/}]"
+	done
+	[ -n "$any" ] || echo "off: sleep is as it was set"
+}
+usage() { echo "usage: kos-hold {on NAME SECONDS [WHY]|off NAME|status}" >&2; exit 2; }
+do=${1:-none}; [ $# -eq 0 ] || shift
+name=job
+case "${1-0}" in
+''|[-.]*|*[!A-Za-z0-9._-]*) echo "that is no name for a job" >&2; exit 2 ;;
+*[!0-9]*) name=$1; shift ;;
+esac
+exec 9>/run/kos/hold.lock; timeout 20 flock 9 || echo "kos-hold: going on without the lock" >&2
+case $do in
+on)
+	case "${1:-}" in ''|*[!0-9]*) echo "for how many seconds?" >&2; exit 2 ;; esac
+	[ "$1" -le 21600 ] || { echo "6 hours (21600) at most" >&2; exit 2; }
+	new=$(($(now) + $1)); shift
+	mkdir -p $MARKS
+	if [ $name = job ] && [ -e $MARKS/job ]; then end_of $MARKS/job; [ "$end" -le "$new" ] || new=$end; fi
+	echo "$new $*" >/run/kos/hold.new && mv -f /run/kos/hold.new "$MARKS/$name" || exit 1
+	if [ -e $SWITCH ] && ! covered; then
+		echo "no sleep now, see kos-hold" >$COVER
+		mount --bind $COVER $SWITCH && mount -o remount,bind,ro $SWITCH
+	fi
+	status ;;
+off) rm -f "$MARKS/$name"; tidy; status ;;
+tidy) tidy ;;
+status) status ;;
+*) usage ;;
+esac

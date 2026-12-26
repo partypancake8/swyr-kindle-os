@@ -1,0 +1,124 @@
+IF OUR KERNEL DOES NOT START (stage B)
+
+SHORT ANSWER
+Since the gate (kernel/gate/GATE.txt) a kernel of ours that hangs or crashes brings Amazon's back by itself, case closed: both lie whole in the slot, ours gets one start at a
+time, under the chip's watchdog, and the gate remembers that it was started. Nobody presses anything. Nothing was written on the Kindle so far, this is how it is made and tried here.
+What still needs the case opened: a damaged first sector of the slot (the gate itself, 512 bytes, written once in "switch" and once in "remove"), or a bootloader that does not
+take the gate although it did in the emulation of the program read from this Kindle (job a). Then the bootloader has nothing to start and does nothing over USB. So:
+  - the first sector is written in one piece, read back, and written back to Amazon's if it is wrong. As long as it is not right the scripts say DO NOT RESTART
+  - the first start after it is an ordinary one that wants Amazon's kernel
+Stage A does not touch the slot, and neither does the kexec test (prove-kernel.sh).
+
+WITH THE GATE IN THE SLOT, WHAT TO DO
+what is seen                                    what it is, and what to do. All of it over the login on the cable or wifi, from this Mac
+Amazon's system after a trial                   the trial failed and the way back worked. install-b.sh says so. Read /var/local/kindle-os/log/boot.log and failed-*.log. The mark
+                                                "failed" stays until a person has looked: install-b.sh --trial --looked, or uninstall-b.sh
+Amazon's system, mark "trying"                  our kernel ran, but its start was not called good before it ended. The same two ways
+nothing answers after a trial                   wait an hour, press nothing. A hang ends after 90 s in the gate and after 127 to 430 s later, and Amazon's kernel comes
+still nothing after that hour                   it is OFF. That happens when our kernel CRASHES (not hangs) in one short window early in its start, before the power chip's driver is
+                                                there: the restart it orders ends switched off. The button then brings Amazon's kernel, because the gate finds "trying". Paper
+                                                only, nobody has seen it, and this kernel has passed that window in every start by kexec (kernel/gate/GATE.txt, OFF)
+swyr runs under our kernel, trial over          the next restart is Amazon's kernel again. uninstall-b.sh --restart goes there and takes the gate out
+"THE KERNEL SLOT IS NOT GOOD, DO NOT RESTART"   uninstall-b.sh, at once and as often as it takes: it writes Amazon's whole kernel and reads it back
+gate out for good                               uninstall-b.sh. No gate, Amazon's kernel whole, the mark cleared. Under our kernel it needs --restart
+no script at hand, a login in rescue            the line under AMAZON'S KERNEL BACK FROM RESCUE. The gate is gone with it, the mark stays and means nothing without a gate
+NEVER: our uImage to the start of the slot, by any tool (that destroys the gate and Amazon's kernel behind it), or a stage C while the gate is in the slot.
+
+WHY
+The bootloader reads one stored word, bootmode, and starts what it says. For a test of our kernel it must say "main". Nothing in the
+bootloader changes that by itself: no button, no key combination, no count of failed starts, no second try with the other kernel.
+Source: check_boot_mode in /Users/owner/kindle-build/kernel/read/uboot/board/imx50_yoshi/imx50_yoshi.c, line 905.
+Holding the power button restarts the Kindle into the same kernel. The diagnostics system and fastboot are both on the Kindle and both
+work over USB, but only when bootmode already says so, and only a running system, the serial line or fastboot itself can change it.
+
+WHAT HAPPENS, BY HOW FAR OUR KERNEL GETS, WITH THE GATE
+1. Damaged image of ours           the gate counts its sum at every start, takes Amazon's and notes "damaged". Amazon's damaged: ours comes, with its rescue. Only a damaged
+                                   first sector leaves nothing, see above.
+2. Hangs or crashes early          (a crash in one short window can end switched off, see above: the button brings Amazon's kernel) the watchdog restarts it, the gate sees "trying" and starts Amazon's. About 2 to 8 minutes. Case closed.
+3. Starts, but partition 1 or 3    the rescue system inside our kernel answers on the cable (see below), says on the screen what is wrong and tries again
+   does not work                   every 10 minutes. It repairs partition 3 itself, or goes on with the settings in memory. Partition 1 it repairs only from
+                                   stage C on: before that it sees that the partition is Amazon's and leaves it alone,
+                                   and kindle-os.img.sha256 is kept away as a second lock. Case closed.
+                                   Without our drivers beside Amazon's it stays in rescue and says so.
+                                   If Amazon's start-up hangs before our switch, the chip restarts the Kindle after 5 to 7 minutes and rescue counts it. The fourth
+                                   start stays in rescue with a login, after about 20 minutes. Then write Amazon's kernel back, the line is below. Case closed.
+                                   If partition 3 cannot be written at that time, nothing is counted and it goes on for ever, one start every 7 minutes. What ends it
+                                   is a file RESCUE on the drive, put there over rescue's login, which is open for a few seconds in each start. Not tried:
+     until ssh -i ~/.ssh/kindle-login-owner -p 2223 -o ConnectTimeout=2 -o HostKeyAlias=kindle-rescue root@10.55.0.2 'mount-books rw && : >/mnt/us/RESCUE && mount-books off'; do sleep 1; done
+4. Reaches our switch, swyr then   REPAIRS ITSELF, case closed: on a trial after the first unhealthy start, the switch compares all 1184 blocks of Amazon's kernel
+   does not come up                behind the gate and restarts, which is Amazon's then. If one is wrong it writes the kernel back first, from
+                                   /var/local/kindle-os/boot/stock-kernel.img, checks it and restarts. About 15 to 20 minutes, no touch.
+                                   Until --confirm has finished one failed start is enough for that.
+                                   The storage and loop drivers must work under the new kernel for this.
+5. swyr runs                       uninstall-b.sh --restart over the cable or wifi takes the gate out. A file BOOT_STOCK on the drive and a restart is Amazon's system,
+                                   the gate stays.
+
+EVERY KNOWN WAY IN
+way                         case closed, cable only?   why
+login + uninstall-b.sh      yes, in case 5             needs a running system
+rescue in our kernel        yes, in cases 3 to 5       needs the kernel to get as far as its first program. /Users/owner/kindle-os/kernel/RESCUE.txt
+self repair of the switch   yes, in cases 4 and 5      needs the kernel to reach /var/local
+diagnostics system          NO in cases 1 to 3         needs bootmode "diags" first. This model has no button for it. The file ENABLE_DIAGS that
+                                                       older guides use is not looked at by the bootloader, and nothing in 5.6.1.1 reads it either
+fastboot                    NO in cases 1 to 3         needs bootmode "fastboot" first. Setting it beforehand does not help: then fastboot
+                                                       starts instead of the kernel to be tested, and switching to "main" removes the net again
+USB loader of the chip      NO                         the chip only offers it when it finds no bootloader (ours stays intact) or when pins on the board are
+                                                       forced. The Kindle Touch used its Home button for that, this model has none. All closed-case tries
+                                                       ended in a normal start: https://www.mobileread.com/forums/showthread.php?t=289546
+letting the battery run     NO                         the bootloader's low battery USB mode is a dummy for charging and not even switched on for this
+empty                                                  board (drivers/usb/gadget/file_storage.c, include/configs/imx50_yoshime3.h in the source above)
+Amazon's update file        NO in cases 1 to 3         it is read by the stock kernel's own start-up program or by the running system, both gone
+serial pads                 case OPEN                  works, described by several people for this model, steps below
+
+AMAZON'S KERNEL BACK FROM RESCUE, CASE CLOSED
+install-b.sh leaves Amazon's kernel on the Kindle at /var/local/kindle-os/boot/stock-kernel.img. Rescue sees it under /p3. One line on the Mac:
+  ssh -i ~/.ssh/kindle-login-owner -p 2223 -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no root@10.55.0.2 'flash-kernel /p3/kindle-os/boot/stock-kernel.img && leave-rescue'
+It checks the file, writes, reads back and restarts only if that was right. With this file only, never with swyr-kernel.img or a uImage of ours: that would destroy the gate. Only for stage B, while Amazon's system is still on partition 1.
+After stage C first: install-c.sh --restore /Users/owner/kindle-build/device-backup/stage-c-DATE/partition1.img
+
+STAGES C AND D
+C (swyr on partition 1): a write that is cut off leaves the Kindle in rescue at the next start. Run install-c.sh again.
+  When partition 1 breaks later, rescue writes it again from kindle-os/kindle-os.img on the books drive, if kindle-os.img.sha256 beside it fits, and starts
+  it. At most three times without a good start. After three starts that were not good it stays in rescue and tries again every 10 minutes, or at
+  once with leave-rescue over the login. Without power from the cable it switches off after 30 minutes. A file RESCUE on the drive holds it there.
+  The file RESCUE is looked for after partition 1 was mounted. If a half written partition 1 crashes the kernel there, it restarts every 10 seconds or so and
+  no file helps. Nobody has seen that, nobody has tried it with this kernel. Then only the case is left.
+  SWYR RUNS, THE SCREEN WORKS, BUT NO LOGIN ANSWERS, on the cable or on wifi. With an image of pass 10 or later the first starts of a new stage C, before
+  install-a.sh --confirm, end by themselves after 10 minutes without a login and rescue stays. Later, or with an older image, nothing does that by itself:
+  a start counts as good once KOReader has run for 5 minutes. A file RESCUE on the books drive, if drive mode still works, and a restart lead into rescue
+  and its login on the cable. THIS STATE DOES NOT END BY ITSELF. install-c.sh refuses since the gate is used, and before it is let go on again the image has
+  to end such a start without a hand.
+  AMAZON'S SYSTEM BACK: install-c.sh --restore FILE, also when stage C was never confirmed. The file is the partition1.img of a stage-c folder. The scripts
+  name a copy of swyr or of a half written partition partition1-swyr.img or partition1-mixed.img, and do not take one.
+PARTITION 3 DOES NOT OPEN: swyr runs with its settings in memory. The login on the cable works, but the Kindle makes a new host key at every start and the scripts
+  take only the known one, so to them it looks like no login. They say so. There is no wifi, its password is on partition 3. By hand:
+  ssh -i ~/.ssh/kindle-login-owner -p 2223 -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no root@10.55.0.2
+  A new start checks and repairs partition 3 in rescue (e2fsck). Rescue's own words about it are on its screen and in /run there.
+D (diagnostics removed): install-d.sh --restore FOLDER puts it back, from swyr of any stage, before or after install-c.sh --restore. FOLDER is the oldest
+stage-b or stage-d folder with Amazon's own in it, the script names it. After D nothing that starts normally uses that area. If bootmode ever says "diags", the second
+copy of our kernel starts there, with its rescue system. Fastboot stays, it belongs to the bootloader.
+
+REPAIR WITH THE CASE OPEN
+Needed: a USB serial adapter for 1.8 V (3.3 V or 5 V can destroy the chip), thin wire and a soldering iron or a pogo pin clip, a plastic
+prying tool, a small screwdriver. On the Mac: "screen", which is built in, and the Kindle version of fastboot from
+https://github.com/yifanlu/Fastboot-Kindle (built with "make"; not built or tried on this Mac yet, and it is old code).
+Files: stock-kernel.img in /Users/owner/kindle-build/device-backup/stage-b-DATE/, saved by install-b.sh, or
+/Users/owner/kindle-build/fw/uImage, the same kernel.
+1. Pry the front frame off, take out the screws (one is under the glue at the top centre), lift the screen assembly out.
+2. Connect the three pads at the bottom: ground (smallest pad), then receive, then transmit, as seen from the Kindle. 115200 baud, 8N1.
+   Pads and voltage: https://www.mobileread.com/forums/showpost.php?p=2298540
+3. On the Mac: screen /dev/cu.usbserial-NAME 115200. Hold the power button 10 to 15 seconds, let go, and keep pressing Enter until "uboot >" shows.
+4. Type: bist fastboot
+5. USB cable to the Mac, then: ./fastboot flash kernel stock-kernel.img
+6. ./fastboot setvar bootmode main, then ./fastboot reboot
+This follows https://gist.github.com/TobiasWooldridge/22f0cdca75190b9a473f and https://gist.github.com/ramast/58633c352ad78e240c2ecc96965d48ed
+(both for this model, the first one on a Mac). The names kernel and bootmode are confirmed in the bootloader source.
+Do not flash bootloader, diags, diags_kernel or data with that tool, and do not use erase.
+
+WHAT IS NOT KNOWN
+The bootloader on this Kindle may be older than the source Amazon published with 5.6.1.1. The boot areas it uses match, its behaviour was not tested.
+Nobody has started the diagnostics system on this Kindle, and its bootmode was not changed to find out. Repair steps 1 to 6 were read, not tried.
+
+WHAT WOULD LOWER THE RISK
+The three jobs of kernel/gate/jobs on this Kindle, the 3 kexec proofs of both halves, and once each both guards, the watchdog, a crash and a start alone (prove-kernel.sh), which install-b.sh asks for. The 1.8 V adapter here and fastboot built before stage B. A while on stage A first: it gives
+everything except the kernel itself.

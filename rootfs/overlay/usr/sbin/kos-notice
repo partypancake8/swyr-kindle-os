@@ -1,0 +1,12 @@
+#!/bin/sh
+# kos-notice TEXT      tell the person in front of the Kindle something that person has to know
+# KOReader shows what is in /run/kos/notice and deletes it (2-kos.lua): at its start, or at once
+# when it runs. Before KOReader runs, the text is drawn on the bare screen too.
+N=/run/kos/notice
+t="$*"
+grep -qxF -- "$t" $N 2>/dev/null && exit 0
+echo "$t" >>$N
+echo "$(date '+%F %T') $(cut -d. -f1 /proc/uptime) s after power on: notice: $t" 2>/dev/null >>/data/log/boot.log
+if [ -e /run/kos/reading ]; then timeout 10 lipc-set-prop -q kos request notice
+elif [ -e /dev/fb0 ]; then timeout 10 fbink -q -c -f -m -M "swyr: $t" >/dev/null 2>&1; fi
+exit 0

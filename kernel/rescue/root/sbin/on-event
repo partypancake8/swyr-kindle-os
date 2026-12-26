@@ -1,0 +1,4 @@
+#!/bin/busybox sh
+# Called by the kernel for every device event while the Kindle stays in rescue.
+# Power button (yoshi_button.c): online is a short press, offline one held for 2.5 seconds.
+case "$ACTION:$DEVPATH" in online:*/yoshibutton|offline:*/yoshibutton) : >/run/button ;; esac

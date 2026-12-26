@@ -1,0 +1,91 @@
+#!/bin/busybox sh
+# flash-kernel FILE [alone]          writes a kernel (uImage) into the main kernel slot, byte 0x41000 of the storage chip, and reads
+#                                    it back. "-" reads it from standard input. Refuses anything damaged, foreign or too big.
+# flash-kernel --last-resort SUM     only with the gate of stage C: copies the kernel in place A into place B
+# Never over a gate (gate/GATE.txt): with the first gate in the slot it takes only Amazon's kernel, which removes the gate and is
+# whole. With the gate of stage C the two places are not equal. FILE goes into place A, whatever runs and whatever the mark says: a
+# running kernel is in memory, and a half written place A is found by its sum. Place B is the last resort, and never gets a FILE:
+# only the kernel of place A, when its sha256 is the SUM the person names from the record of its proof, and when this Kindle's own
+# count (kindle-os/kernel-starts, init) says that it started well GOOD times one after the other.
+DISK=${KOS_DISK:-/dev/mmcblk0}
+SLOT=14680064			# up to the diagnostics kernel at 0xE41000
+WINDOW=$((0x7F8000))		# more than this the bootloader overwrites while copying
+A=1; ROOM_A=$((0x6EF000)); B=1792; ROOM_B=$((0x700000))	# places of stage C, in blocks of 4096
+FIRST=7				# the first rescue that may stand behind the gate of stage C
+GOOD=10
+STARTS=${KOS_STARTS:-/p3/kindle-os/kernel-starts}
+MARK=${KOS_GATE:-/proc/kos-gate}
+no() { echo "nothing written: $*"; exit 1; }
+sector() { dd if="$DISK" bs=512 skip=$((520 + $1)) count=1 2>/dev/null; }
+name() { head -c 64 "$1" | tail -c 32 | tr -d '\0'; }
+fault() { # fault FILE: says what is wrong with this kernel, or nothing
+	size=$(stat -c %s "$1"); [ "$size" -le $SLOT ] || { echo "$size bytes is bigger than the kernel slot ($SLOT)"; return; }
+	h=$(od -An -v -tx1 -N32 "$1" | tr -d ' \n')
+	case $h in 27051956*) ;; *) echo "not a kernel image (uImage)"; return ;; esac
+	[ "$(echo "$h" | cut -c33-48)" = 7000800070008000 ] && [ "$(echo "$h" | cut -c57-64)" = 05020200 ] || { echo "a kernel image, but not for this Kindle"; return; }
+	len=$((0x$(echo "$h" | cut -c25-32))); crc=$(echo "$h" | cut -c49-56)
+	[ $((len + 64)) -le "$size" ] || { echo "the file is cut short"; return; }
+	[ $((len + 64)) -le $WINDOW ] || { echo "$((len + 64)) bytes is more than the bootloader can load ($WINDOW)"; return; }
+	[ "$(tail -c +65 "$1" | head -c $len | crc32 | cut -c1-8)" = "$crc" ] || echo "the file is damaged (checksum)"
+}
+early() { # early FILE: true for a kernel that may not stand behind the gate of stage C
+	n=$(name "$1"); case "$n" in "swyr rescue "[0-9]*) n=${n#swyr rescue }; [ "${n%% *}" -lt $FIRST ] ;; *) true ;; esac
+}
+fetch() { # fetch BLOCK ROOM FILE: the kernel out of a place, as long as its header says
+	rm -f "$3"; n=$((0x$(dd if="$DISK" bs=4096 skip=$((65 + $1)) count=1 2>/dev/null | od -An -v -tx1 -j12 -N4 | tr -d ' \n') + 64))
+	[ $n -gt 64 ] && [ $n -le $2 ] && dd if="$DISK" bs=4096 skip=$((65 + $1)) count=$(((n + 4095) / 4096)) 2>/dev/null | head -c $n >"$3"
+}
+f=$1
+[ -n "$f" ] || { echo "usage: flash-kernel FILE   (or - for standard input)"; echo "       flash-kernel --last-resort SUM"; exit 2; }
+[ -n "$KOS_DISK" ] || grep -q 'MX50 YOSHIME' /proc/cpuinfo || no "this is not a Paperwhite 1"
+gate=$(sector 0 | head -c 64 | tail -c 32 | tr -d '\0')
+at=0; place=
+if [ "$f" = --last-resort ]; then
+	case "$gate" in "swyr gate C "*) ;; *) no "there is no place B without the gate of stage C" ;; esac
+	[ ${#2} = 64 ] || no "name the sha256 of the proven kernel"
+	f=/tmp/kernel.a; fetch $A $ROOM_A $f || no "there is no kernel in place A"
+elif [ "$f" = - ]; then f=/tmp/kernel.in; head -c $((SLOT + 1)) >$f; fi
+[ -s "$f" ] || no "no such file: $f"
+w=$(fault "$f"); [ -z "$w" ] || no "$w"
+size=$(stat -c %s "$f"); want=$(sha256sum <"$f")
+case "$gate" in
+"swyr gate C "*)
+	! early "$f" || no "behind this gate only rescue $FIRST or later: an earlier one can end switched off, and its flash-kernel writes over the gate"
+	if [ "$1" = --last-resort ]; then
+		place=B; at=$B; room=$ROOM_B
+		[ "${want%% *}" = "$2" ] || no "the kernel in place A is ${want%% *}, not the one that was named"
+		g=; read -r g s v <$STARTS 2>/dev/null
+		case "$g" in ''|*[!0-9]*) no "this Kindle has no count of good starts" ;; esac
+		[ -n "$v" ] && grep -qF -- "$v" "$f" || no "the count of good starts belongs to another kernel: $v"
+		[ "$g" -ge $GOOD ] || no "this kernel started well $g times one after the other, $GOOD are needed"
+	else
+		place=A; at=$A; room=$ROOM_A
+		if [ "$2" != alone ]; then	# an unproven kernel needs a good one behind it
+			fetch $B $ROOM_B /tmp/kernel.b && [ -z "$(fault /tmp/kernel.b)" ] && ! early /tmp/kernel.b ||
+				no "place B holds no whole kernel of ours, nothing would stand behind this one. First flash-kernel --last-resort SUM. To write place A all the same: flash-kernel FILE alone"
+			rm -f /tmp/kernel.b
+		fi
+	fi
+	[ "$size" -le $room ] || no "$size bytes is bigger than place $place ($room)" ;;
+"swyr gate "*) case "$(name "$f")" in *-lab126*) ;; *) no "a gate is in the slot, and only Amazon's kernel may go over it" ;; esac ;;
+esac
+# while this file exists the rescue system does not restart or switch off by itself
+[ $at != 0 ] || echo "A kernel is half written. Do not switch off or restart. Log in and run flash-kernel again." >/run/hold
+good() {
+	rm -f /run/hold; echo "kernel written and read back: $size bytes, sha256 ${want%% *}${place:+, place $place}"
+	[ "$place" = A ] || exit 0
+	# the mark speaks about the kernel that was here before. Without it this one is tried at the next start, and place B follows if nobody calls it good
+	[ -e "$MARK" ] || insmod /lib/kos_gate.ko
+	if echo clear >"$MARK"; then echo "The next start tries it. If that start is not good, place B is next"
+	else echo "The gate's mark could not be cleared: it may be that place B goes on starting"; fi
+	exit 0
+}
+for try in 1 2 3; do
+	dd if="$f" of="$DISK" bs=4096 seek=$((65 + at)) conv=notrunc 2>/dev/null; sync
+	[ -n "$KOS_DISK" ] || echo 3 >/proc/sys/vm/drop_caches
+	[ "$(dd if="$DISK" bs=4096 skip=$((65 + at)) count=$(((size + 4095) / 4096)) 2>/dev/null | head -c "$size" | sha256sum)" = "$want" ] && good
+	echo "try $try: what was read back differs"
+done
+[ $at = 0 ] || { echo "PLACE $place IS NOT GOOD. The gate starts the other place. Run this again"; exit 1; }
+echo "THE KERNEL SLOT IS NOT GOOD. Do not restart. Run this again."
+exit 1

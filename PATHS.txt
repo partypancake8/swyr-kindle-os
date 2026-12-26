@@ -1,0 +1,228 @@
+PATHS AND CONTRACTS between the parts
+
+S = /Users/owner/kindle-build      P = /Users/owner/kindle-os
+
+READ ONLY INPUTS
+stock rootfs, extracted        S/fw/stock/            (ownership and device nodes only in S/fw/stock-rootfs.tar)
+stock rootfs, raw ext3 image   S/fw/rootfs.img        (.gz as shipped beside it)
+stock kernel, uImage           S/fw/uImage            (2.6.31-rt11-lab126; decompressed S/work/vmlinux.bin)
+stock kernel's initramfs       S/work/initramfs/      (init, recovery-util; cpio beside it)
+stock settings db, unpacked    S/work/kdb/            touch firmware image unpacked: S/work/cyttsp_fw/
+stock kernel config            not extracted; try IKCONFIG in S/work/vmlinux.bin, else defconfig imx50_yoshime3_defconfig in the source
+Amazon source, this firmware   S/cache/Kindle_src_5.6.1.1_2634130033.tar.gz  (complete, 429890708 bytes. From
+                               https://fireos-eink-src.s3.amazonaws.com/7Z73WcWFZRlMUCviqZbFrarkib/Kindle_src_5.6.1.1_2634130033.tar.gz
+                               listed for "Kindle Paperwhite (5th Generation)" on Amazon's source notice page. The kernel is 2.6.31, NOT 3.0.35.)
+PW1 kernel tree, git copy      S/src/pwkernel         (same kernel, has the ar6003 wifi driver and mxc_epdc_fb_lab126.c)
+KOReader v2026.07.1, pristine  S/work/ko/koreader     (same files as the device copy, no user data)
+prior art                      S/src/prior-kit        (WillGle/alpine-kindle-kit, Paperwhite 3)
+
+TOOLS
+The Docker engine of build.sh, check.sh, tests/ and services/, read from this line by engine.sh. Empty = whatever "docker" uses by itself (as before pass 6).
+KOS_ENGINE=
+                               Put the address of another engine here (unix:///...). It sees this repo (read only), S and /Users/owner/kindle-tmp/kindle-os.
+Docker kindle-os-cross         linux/amd64, gcc 14.4.0, /opt/x-tools/arm-kindle5-linux-gnueabi/bin/arm-kindle5-linux-gnueabi-gcc  (userland)
+Docker kindle-os-tools         arm64 Debian 12: e2fsprogs, qemu-arm-static, qemu-system-arm, arm binutils, mkimage, dash, busybox, shellcheck
+kernel compiler                gcc 14 cannot build 2.6.31. S/cache/x86_64-gcc-4.6.3-nolibc_arm-unknown-linux-gnueabi.tar.xz (kernel.org) can.
+run an ARM program             docker run --privileged, chroot into the root, env QEMU_CPU=cortex-a8 QEMU_UNAME=2.6.31-rt11-lab126
+
+TARGET
+CPU i.MX508 Cortex-A8, 256 MB RAM. ABI ARM EABI5, softfp calls (never hard float), loader /lib/ld-linux.so.3.
+Board celeste, platform yoshime3, /proc/board_id prefix 00A or 016 (Wi-Fi model); 009 and 015 are the 3G model.
+libc: glibc 2.13 (Debian 7 armel, runs on kernels from 2.6.26). Link with the kindle5 toolchain, but do NOT ship its libc: its loader crashes when run.
+  That toolchain has only a stub accept4() that always fails ("not implemented and will always fail" at link time): use accept() plus fcntl().
+
+ROOTFS LAYOUT (built from P/rootfs by build.sh)
+image                          S/out/kindle-os.img (ext3), S/out/MANIFEST.txt
+                               As a file: always mount it "-t ext2 -o ro", 2.6.31 refuses ext3 with noload. On partition 1: ext3, read only.
+test kernel                    S/test-kernel/zImage, a real 2.6.31 for QEMU's realview-pb-a8 board (tests/build-test-kernel.sh, tests/real-kernel.sh)
+which drivers                  /etc/kos-release, line KERNEL=<sha256 of the uImage the drivers in the image belong to>. init takes /lib/modules/$(uname -r), so each
+                               kernel gets its own: ours the ones in the image, Amazon's the ones stage.sh binds there from Amazon's system.
+core                           everything except /opt/koreader. Small. The boot stage copies it into a tmpfs and runs from RAM,
+                               so the USB drive partition holding the image can be let go while a computer uses it.
+/opt/koreader                  KOReader program files, read only, bind mounted from the image. Never write there.
+/mnt/us                        the books partition (FAT). KO_HOME=/mnt/us/koreader, books in /mnt/us/documents.
+/data                          small persistent settings, always writable: /data/ssh/authorized_keys, /data/ssh/host_ed25519,
+                               /data/log/, /data/wifi/, /data/tz (on the device this is /var/local/kindle-os)
+/run/kos/                      runtime state (tmpfs)
+binaries from rootfs/       busybox 1.36.1 (incl. runit applets, mdev, udhcpc, udhcpd, ntpd, hwclock, losetup, modprobe),
+                               dropbear 2026.95 (dropbear, dropbearkey, dbclient, scp), wpa_supplicant and wpa_cli (wext),
+                               fsck.fat, fbink (KOReader's)
+modules                        /lib/modules/$(uname -r). Our kernel's come from P/kernel. In stage A the boot hook bind mounts the
+                               stock partition's /lib/modules/2.6.31-rt11-lab126 there. Please give our kernel a different
+                               version suffix (for example -rt11-kos) so the two never mix.
+wifi firmware                  /opt/ar6k/target/AR6003/hw2.1.1/bin (same path as stock, the driver has it built in). Data files for the radio chip, not programs.
+
+helpers in the image          kos-storage mount [check] | umount | umount-app   the books partition, the image and /opt/koreader in one go. Use it for the USB hand-over.
+                               kos-shutdown reboot | poweroff (also as reboot, poweroff)   clean stop, detaches from the caller.
+                               /run/kos/on-device exists only on the real Kindle. Change kernel settings only then.
+                               kos-storage state   ok, missing or readonly (the books drive)
+                               kos-notice TEXT   a message for the person reading: on KOReader's screen when it runs, else drawn. Kept in /run/kos/notice, logged in boot.log.
+                               kos-tend   the once a minute look after a system that runs for months, called by kos-health watch: see LOOKING AFTER ITSELF
+KOReader updates               its own menu works: kos-reader unpacks koreader.updated.tar to /mnt/us/koreader-app, fits it with kos-adapt, tries it, and mounts it over
+                               /opt/koreader. The built in copy stays as the fallback, and a new image starts with its own copy again.
+sources built so far           rootfs/build-userland.sh, rootfs/assemble.sh; run build.sh to rebuild the image with whatever is in services/ and brand/ now.
+
+LOGIN, NETWORK AND THE WAY BACK TO STOCK   (rule: a root login from the Mac is reachable in every state, and nothing about the reader can prevent it)
+order at start                 init mounts what it needs, then starts /etc/service.first in a supervisor of its own: sshd, cable, wifi, probation. Only then come the
+                               screen, the books partition, the rc.d scripts and /etc/service (kosd, upload, reader). Any of those may hang or fail without touching
+                               the login. /run/kos/boot-order has the times.
+sshd                           ports 22 and 2223, root, keys only: /data/ssh/authorized_keys and always the two built in ones (/etc/kos/authorized_keys: the
+                               owner's and the spare, public halves). install/ seeds that file from the device's present authorized key and copies
+                               its dropbear host keys to /data/ssh/host_* (any name after host_, dropbear format); if none is there one is made. If the file is missing the
+                               built in key is used (~/.ssh/kindle-login-owner.pub).
+cable                          a NETWORK by default, always: usb0 with 192.168.15.244/24 and 10.55.0.2/24, card addresses dev 02:4b:45:59:21:f4, host 02:4b:45:59:21:f5
+                               (the ones of the present login). Checked every 5 s by the service "cable" (kos-usb keep). There is no saved cable mode any more;
+                               /data/usb-mode is ignored.
+drive mode                     only on request: `kos-usb mode drive` (over ssh, or from KOReader's menu). The books partition is then a drive for the computer and there is no
+                               login over the cable (wifi stays). It ends by itself and the network comes back: on eject, on unplug, when no computer uses the drive within
+                               90 s, after 10 minutes without a read or write, and after 2 hours in any case. `kos-usb mode network` ends it at once.
+                               Both at the same time is not possible: this 2.6.31 kernel has no gadget with drive and network together (g_multi came with 2.6.32).
+wifi                           comes up at every start from /data/wifi, before and without KOReader. While a start is on probation it is switched on again if anything
+                               switched it off; after that KOReader's wifi switch decides. While it is on and there is no connection: after 30 s wpa_supplicant is
+                               started afresh, 30 s later the driver too, then after 5, 10, 20 ... 60 minutes wpa_supplicant only. The driver again only when a
+                               scan hears no network at all, and by itself not more than 4 times in 24 hours (kos-wifi renew, all in one step under one lock).
+                               A chip that failed (/run/kos/wifi-failed) is never unloaded and only comes back with a restart; KOReader's wifi menu says so and
+                               has a button for it. It may die without a word: so before every unloading, by whomever, kos-wifi-ask asks it for a scan, and
+                               only the chip's own word that the scan is done counts. No word in 20 s, nor in 20 s more after a
+                               pause: it has failed. At a restart it is asked once, 14 s with the wait for the lock. The request goes to the driver after
+                               0, 1, 2, 3 and 18 s, while not connected after 0, 1, 2, 9 and 18 s: it passes the 5th during one scan on as a new scan, and
+                               swallows up to three when the end of an earlier scan was lost. Once a restart has begun, only its own "down" touches the driver.
+/run/kos/wifi-resume           wifi is off for a sleep. Set also when the driver is not there just then; kos-wifi-keep loads nothing while it exists.
+/run/kos/wifi.lock             held by kos-wifi, and by a modprobe it started, during every change. kosd does not sleep before it is free.
+                               Whoever waits for it gives up after 240 s (at a restart 4 s) and changes nothing. For kosd that is a refused sleep, tried again.
+/run/kos/wifi-off, wifi-parted exist while somebody has switched wifi off, or left the network, by hand: then nothing above is done.
+wpa_supplicant                 2.10 with rootfs/wpa_supplicant-ar6003.patch: good joins on this chip looked like failed ones to it.
+/data/wifi/wpa_supplicant.conf WRITTEN BY install/ (carries the Kindle's present network over). Ordinary wpa_supplicant.conf, one item per line, mode 600:
+                                   network={
+                                       ssid="name in quotes"          or ssid=6e616d65 (hex, no quotes)
+                                       psk="password in quotes"       or psk=<64 hex digits> (no quotes)
+                                   }
+                               Open network: key_mgmt=NONE and no psk. Several blocks are fine. Other lines are ignored. WPA2 personal and open only.
+                               The wifi service takes the networks over into /data/wifi/networks when the file changed. Never put this file in the repo.
+/data/wifi/networks            the list kos-wifi and KOReader's menu use: "HEX_SSID HEX_PASSWORD" per line, "-" for an open network. Nothing else writes it.
+
+health                         a start is GOOD only when a root login from another machine (not 127.0.0.1) was completed, over cable or wifi, any command, even `true`.
+                               The one writer is /usr/sbin/kos-health (called by kos-session, which every ssh session passes through). KOReader running means nothing.
+/run/kos/login-ok              address the first login came from (this start)
+/run/kos/healthy               exists = this start is good; says why.
+/data/tries                    failed starts in a row, a number (on stock /var/local/kindle-os/tries). The boot switch raises it as its first step; swyr removes it at the
+                               first good login (with trust-boot: see there), and writes 3 itself when it gives up. At 3 the boot switch goes to stock before touching anything.
+                               install-a.sh has to remove it (and BOOT_STOCK) when it switches swyr on again.
+/data/trust-boot               WRITTEN BY install/ after the Mac has confirmed several good starts. With it a start also counts as good without a login, once init is
+                               done, sshd answers and usb0 carries 10.55.0.2. Without it every start needs a login. Remove it to go back to probation.
+                               With it /data/tries is not removed at the start, and not by a login either, but after KOReader has run 300 seconds without a break
+                               (/etc/kos/probation.conf, TRUST_RUN). So three crashes or restarts soon after the start still lead back.
+login window                   600 seconds from the start of init (/etc/kos/probation.conf, LOGIN_WINDOW). The clock never pauses, not for drive mode either. No good login by
+                               then: tries = 3, BOOT_STOCK on the books drive, clean restart, forced after 90 seconds if anything hangs. The service "probation" does it.
+                               `kos-health status` prints the state and the time used.
+stage.sh's own watcher         please keep it as the second line only: 900 seconds (longer than the window), no pause for /run/kos/usb-host, and still ending at /run/kos/healthy.
+KOReader failing               four crashes, each within a minute of its start: an update is dropped first; then it starts once more with settings.reader.lua, plugins and
+                               patches moved to koreader/set-aside on the books drive (and says so); four more crashes: all put back, and the same way back as
+                               above, also on a start that was good. An update on which 2-kos.lua stops half way (/run/kos/fitting without /run/kos/fitted a
+                               minute after its start) is dropped like a crashing one.
+stage C                        there is no stock system, so nothing is handed back; probation only writes to /data/log/boot.log. /data/tries is then the counter of the
+                               rescue system in our kernel (kernel/RESCUE.txt). With trust-boot it is deleted once KOReader has run 300 seconds without a break, whether or
+                               not there is a login or a cable network, and that makes the start good too; and by a clean stop of a good start.
+                               Without trust-boot, that is until stage C is confirmed, a login has to come in the 600 seconds as in stage A and B, with KOReader or
+                               without: otherwise tries = 3 and a restart, and rescue stays with its login. Not when the settings are in RAM (next lines).
+the chip's watchdog            our kernel feeds it. init limits that to 300 s, the service "probation" lifts the limit as its first step: a start that hangs before it
+                               is ended by the chip (/sys/devices/platform/mxc_wdt.0/mxc_wdt_kernel_feed, kernel/RESCUE.txt). Not under Amazon's kernel.
+/run/rescue/settings-in-ram    from the rescue system: partition 3 did not open, /data is in RAM. init keeps the mounts, leaves partition 3 alone and says on the
+                               screen that settings are not kept. No counter and no trust-boot there is no trouble then.
+both kernels in the slot       (kernel/gate/GATE.txt, not on the Kindle yet) the gate marks a start of our kernel "trying". Only kos-health has the mark taken away, by
+                               `/data/gate/gate-slot.sh - - passed`, once in a start: healthy, /data/tries gone, and a login from another machine, or 300 s of KOReader when
+                               it is no trial (no /data/gate/trial-open). It asks only under our kernel, with gate-slot.sh and kos_gate-ours.ko in /data/gate and a
+                               header "swyr gate" at the start of the slot. One of these missing: nothing is loaded, read from the chip, or said.
+why it went back               /data/log/boot.log, /data/log/failed-*.log, the text in BOOT_STOCK, and for KOReader kindle-os/reader-failed.log on the books drive.
+sleep                          kosd does not suspend while /run/kos/healthy is missing, nor with the cable in: with power on the cable a sleep does not end, only the button
+                               wakes it (seen 2026-12-25, brand/SLEEP-SCREEN.txt). Three signs are asked, each enough to stay awake: connected and charging of the
+                               charger, the carrier of usb0. Looked at four times a second: none of them for 10 s before the wifi goes off, nor from then until the sleep. usb0 alone,
+                               without the charger's two, counts for 5 minutes of each time the picture is up, and never for the empty battery. On wifi alone a sleeping Kindle is not reachable until its button is pressed.
+kos-hold on NAME SECONDS [WHY] for our own jobs over the login only: no sleep for so long, by button, cover, the reader's timer or an order to the kernel. The job says
+                               `kos-hold off NAME` at its end. Each NAME has a mark of its own (/run/kos/hold/NAME), and sleep comes back with the last one. NAME is of
+                               letters, digits, ".", "_", "-" and not a number. Without NAME ("on SECONDS WHY", "off") all such callers share the mark "job".
+                               It runs out by itself, 6 hours at most, and a restart clears it. Nothing in the image sets it:
+                               without it sleep is as it was set. No job of ours sleeps the Kindle, or gets round what kosd refuses.
+
+LOOKING AFTER ITSELF   (passes 6 and 7; checks in tests/check-robust.sh and tests/real-kernel.sh)
+books drive                    checked at every start with fsck.fat, 5 minutes at most (/etc/kos/storage.conf, FSCK_LIMIT), except in stage A, where stage.sh has it mounted
+                               before init runs. Missing: said on the screen, KOReader waits, five tries a minute apart, then one every hour. Read only: said.
+room on the books drive        under 16 MB free KOReader's book cache is emptied before it starts; said on the screen when that is not enough.
+/data/backup/reading.tar.gz    once a week settings, history and every .sdr folder, 5 MB at most, only with 10 MB free on /data; the one before is reading.old.tar.gz.
+                               When it does not work, or is too big: said on the screen, and tried again after a week (/data/backup/failed).
+                               To put them back, with KOReader stopped:  tar -xzf /data/backup/reading.tar.gz -C /mnt/us
+writes                         a system at rest writes nothing to partition 3 or the books drive (checked). No chmod, log line or mark on a timer without need.
+logs                           cut to 100 KB in place, every hour, when over 300 KB.
+hangs                          KOReader that does not take the power button for 20 s is ended (it starts again); kosd that does not answer three times in a row too.
+sleep                          the wifi job before a sleep may take 120 s, a change of the wifi driver as long as it takes. 20 sleeps refused in a row: one clean
+                               restart (/data/sleep-refused, gone after a sleep that worked). 20 more: said on the screen, it stays on and tries again after 1, 2, 4 ...
+                               60 minutes. The count begins anew with the button, the cover or the cable. Only an empty battery (2 %) switches the Kindle off.
+clock                          /data/last-time is written at every sleep and stop. A dead clock starts from it or from the date in kos-time, whichever is newer.
+                               The time server is asked every 10 minutes until it has answered once in a start (/run/kos/clock-set).
+/data/zoneinfo/                time zone files here (same names as in /usr/share/zoneinfo) are used instead of the image's, from the next start.
+swyr look                      put back at every start when it is missing from the settings or the patches folder. To be rid of a look patch rename it to
+                               <name>.disabled. /data/koreader-setup-done is only written when the setup worked.
+
+INTERFACE FOR services/
+1. services/overlay/   copied over the root filesystem as is (keep modes). Do not ship sbin/init, etc/passwd, or etc/sv/ reader, sshd, cable, wifi, probation.
+2. services/build.sh   optional; run in kindle-os-cross as: CC=<gcc> STRIP=<strip> DESTDIR=<root> sh /proj/services/build.sh   (P is mounted at /proj read only)
+3. services/koreader/overlay/ copied over /opt/koreader, then services/koreader/patches/*.patch applied there with patch -p1.
+How init starts them: every executable /etc/rc.d/S* runs once, in name order, with argument "start" (S10 screen, S20 touch
+are taken by rootfs/; use S30 to S89); then runsvdir supervises /etc/service/, where each entry is a link to /etc/sv/<name>/ with a run
+script that stays in the foreground. On shutdown the same rc.d files run in reverse with "stop". /bin/sh is busybox ash.
+Ready signals: /run/kosd.sock exists when the power service answers. lipc-get-prop, lipc-set-prop, lipc-wait-event go in /usr/bin,
+the service binary is /usr/sbin/kosd. check.sh runs `lipc-get-prop com.lab126.powerd state` and expects `active`.
+S/check runs without hardware: a missing /sys path must never stop a service from starting.
+Reader service (rootfs/): runs /opt/koreader/reader.lua with cwd /opt/koreader, KO_HOME=/mnt/us/koreader, log /data/log/reader.log;
+exit 85 restarts it. It does not start while /run/kos/usb-host exists (a flag with nobody behind it is dropped after two minutes). kos-usb (rootfs/) does the
+hand-over of the drive with kos-storage umount and kos-storage mount check. Device and offset are in /run/kos/boot.env.
+
+Pictures: `swyr-screen <name>` draws /usr/share/swyr/<name>.png, or the name as text if there is none.
+
+INTERFACE FOR brand/   (the OS name is "swyr", always lowercase)
+brand/system/        copied over the root filesystem as is: brand/system/etc/hostname, etc/os-release, etc/motd (login banner), any etc/ or usr/share file.
+brand/screens/       boot.png, sleep.png, shutdown.png, updating.png (optional): 758 x 1024, 8-bit grey PNG, no alpha. Installed to /usr/share/swyr/.
+                     Drawn by /usr/sbin/swyr-screen <name>, which runs `fbink -q -f -W GC16 -g file=/usr/share/swyr/<name>.png,halign=CENTER,valign=CENTER`.
+                     Boot picture: first thing after the e-ink driver is up (rc.d/S10screen), before touch, services and KOReader. Shutdown: at power off
+                     and restart, the last thing before the drive is let go. Raw dumps are not needed: the frame buffer has its own line length.
+brand/koreader/      overlay/ and patches/*.patch, same rules as services/koreader, applied after it. A settings merge tool goes in
+                     brand/koreader/first-run.lua: run once per installation as `luajit first-run.lua /mnt/us/koreader/settings.reader.lua` after mine
+                     (rootfs/overlay/usr/share/kos/first-run.lua). It must only fill in what the owner has not chosen. Fonts for KOReader go in overlay/fonts/.
+User patches (KOReader's own patches folder) live on the drive at /mnt/us/koreader/patches; put them in brand/koreader/user-patches/, copied there once at first run.
+
+BOOT CONTRACT FOR install/ AND kernel/
+Our /sbin/init may be PID 1 or not. It needs: / writable (tmpfs), /proc /sys /dev /mnt/us /data /opt/koreader mounted, and
+/run/kos/boot.env with KOS_STAGE=A or B (or C, see below), KOS_USERDEV (block device of the books partition), KOS_USEROFF (byte offset of the FAT in it),
+KOS_USERLOOP and KOS_IMGLOOP (loop devices in use), KOS_IMAGE (image path under /mnt/us). Missing mounts are made by init when boot.env allows.
+Healthy signal, counter, windows: see LOGIN, NETWORK AND THE WAY BACK TO STOCK. "Boot stock" flag: a file named BOOT_STOCK at the top of the USB drive.
+
+Final stage (C): the same S/out/kindle-os.img is also a complete root partition. Written to mmcblk0p1 it starts with /sbin/init as process 1 and no
+boot.env: init keeps the root read only, uses partition 3 (folder kindle-os) as /data, finds the books partition itself, and runs KOReader from /opt/koreader.
+It needs modules for the running kernel inside the image (/lib/modules/$(uname -r), from S/kernel/out-next/modules, already in the image).
+
+FINDINGS WORTH NOT REDISCOVERING
+Boot hook: stock job filesystems_var_local.conf runs /var/local/system/fixup (partition 3) synchronously before any Amazon service starts.
+  No stock file changes, nothing on partition 1. The script runs under sh -e: it must exit 0 to continue the stock boot. /sbin/init.exe is upstart 0.6.6.
+Partitions: mmcblk0p1 root 350 MB ext3 ro, p2 diags, p3 /var/local ext3 about 64 MB, p4 books (own partition table inside; FAT32 at start
+  sector `od -An -tu4 -j454 -N4 /dev/mmcblk0p4`, times 512; stock shell has no od, use hexdump). Waveform FAT at byte 4096*7233 of mmcblk0, normally /mnt/wfm.
+Stock firewall drops incoming traffic on wlan0; usb0 is allowed. Only stage A inherits it.
+Screen: modprobe eink_fb_waveform, mount waveform area, modprobe mxc_epdc_fb default_panel_hw_init=1 default_update_mode=1, then echo "" > /proc/wf/path. Touch: modprobe cyttsp.
+Wifi: modprobe ar6003 board_data_file=/opt/ar6k/target/AR6003/hw2.1.1/bin/yoshime3/celeste/wfo/AR6003_wfo_calfile.bin bmienable=1 wlaninitmode=3 enable_diversity=1; wpa_supplicant -D wext -i wlan0.
+Power button uevents, /devices/virtual/misc/yoshibutton: online = short press released, offline = held about 2.5 s.
+Cover: misc device yoshime_hall, online HALLSENSOR=closed, offline HALLSENSOR=opened; /sys/devices/system/yoshime_hall/yoshime_hall0/hall_detect.
+USB: aplite_charger.0 add/remove = cable; fsl-usb2-udc online = computer mounted it, offline = ejected. LUN file
+  /sys/devices/platform/fsl-usb2-udc/gadget/gadget-lun0/file; /sys/devices/platform/aplite_charger.0/connected and /charging. USB network: g_ether instead of g_file_storage, 192.168.15.244.
+Battery /sys/devices/system/yoshi_battery/yoshi_battery0/battery_capacity (has a trailing %).
+Front light /sys/devices/system/fl_tps6116x/fl_tps6116x0/fl_intensity, 0..255. Stock steps 0..24 (25 = turbo) map to
+  0 1 2 3 4 5 6 7 8 9 10 13 19 26 36 47 60 75 90 107 126 147 170 196 224 255
+Suspend: echo mem > /sys/power/state. Timed wake: seconds into /sys/devices/platform/mxc_rtc.0/wakeup_enable.
+KOReader spawns `lipc-wait-event -m -s 0 com.lab126.powerd goingToScreenSaver,outOfScreenSaver,exitingScreenSaver,charging,notCharging,wakeupFromSuspend,readyToSuspend`
+  and the same for com.lab126.hal usbConfigured,usbUnconfigured, and parses lines like `goingToScreenSaver 2`. It also requires the Lua modules
+  liblipclua and libopenlipclua: pure Lua files of those names in koreader/common/ are found first. Model detection needs /proc/usid (serial B024...).
+  With KO_HOME set, frontend/pluginloader.lua adds /mnt/us/koreader/plugins and saves it to the settings, so duplicate plugins load; needs a small patch.
+
+FROM THE REAL DEVICE (captured facts: /Users/owner/kindle-tmp/kindle-control/device-facts.txt)
+/proc/cpuinfo says "Amazon.com MX50 YOSHIME Board". Stock command line: consoleblank=0 rootwait ro ip=off root=/dev/mmcblk0p1 quiet eink=fslepdc
+video=mxcepdcfb:E60,bpp=8,x_mem=4M mem=256M user_debug=0x1 console=ttymxc0,115200. No /proc/config.gz.
+Partitions: p1 350 MB (42 MB free), p2 64 MB, p3 64 MB (about 27 MB free), p4 1366 MB. Loops 0 and 2 to 7 are used by stock.
+USB device driver is the module arcotg_udc_yoshime, pulled in by g_ether or g_file_storage. Touch, wifi, screen modules: cyttsp, ar6003, mxc_epdc_fb, eink_fb_waveform.

@@ -1,0 +1,2 @@
+obj-m := kos_kexec.o
+kos_kexec-objs := kos_kexec_main.o kos_kexec_stub.o

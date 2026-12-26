@@ -1,0 +1,15 @@
+Let the build say who built it (KBUILD_BUILD_USER, KBUILD_BUILD_HOST), the way
+later kernels do. Build tool only, changes nothing but the version banner.
+--- a/scripts/mkcompile_h
++++ b/scripts/mkcompile_h
+@@ -63,8 +63,8 @@
+   echo \#define UTS_VERSION \"`echo $UTS_VERSION | $UTS_TRUNCATE`\"
+ 
+   echo \#define LINUX_COMPILE_TIME \"`date +%T`\"
+-  echo \#define LINUX_COMPILE_BY \"`whoami`\"
+-  echo \#define LINUX_COMPILE_HOST \"`hostname | $UTS_TRUNCATE`\"
++  echo \#define LINUX_COMPILE_BY \"${KBUILD_BUILD_USER:-`whoami`}\"
++  echo \#define LINUX_COMPILE_HOST \"${KBUILD_BUILD_HOST:-`hostname | $UTS_TRUNCATE`}\"
+ 
+   if [ -x /bin/dnsdomainname ]; then
+     echo \#define LINUX_COMPILE_DOMAIN \"`dnsdomainname | $UTS_TRUNCATE`\"

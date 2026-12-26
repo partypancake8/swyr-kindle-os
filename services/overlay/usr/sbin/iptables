@@ -1,0 +1,3 @@
+#!/bin/sh
+# KOReader's SSH and HTTP plugins open their port in Amazon's firewall. There is no firewall here.
+exit 0

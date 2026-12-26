@@ -1,0 +1,161 @@
+#!/bin/sh
+# Starts a kernel from memory on a Kindle Paperwhite 1 that is running Amazon's system.
+# The kernel slot on the storage chip is not written: any restart brings Amazon's kernel
+# back. What it does and what is not proven: KEXEC.txt.
+# usage: kexec-boot [--check] [--system] <uImage or zImage>
+#        kexec-boot --chip | --chip-result
+#   --check    load the kernel and check everything, stop and start nothing
+#   --system   let the new kernel go on to partition 1. Without it a file RESCUE is put on
+#              the books drive, so our kernel stays in its rescue system and waits for a login
+#   --chip     no kernel and no jump: does everything up to the jump, then lets the chip's watchdog
+#              run out. It must restart the Kindle by itself within 16 seconds
+#   --chip-result   after that restart: was it the chip? Says so, code 0 only for yes
+# Needs kos_kexec.ko and kos-kexec in the folder this script is in.
+HERE=$(cd "$(dirname "$0")" && pwd)
+RUN=/dev/shm/kos-kexec
+LOG=$RUN/log
+CPU=/sys/devices/system/cpu/cpu0/cpufreq
+WDT=/sys/devices/platform/mxc_wdt.0
+RTC=/sys/class/rtc/rtc0/since_epoch	# this clock runs on through a restart
+KEPT=/var/local/kexec-boot.log
+
+die() { echo "not started: $*"; exit 1; }
+# disks that are still writable; the loop devices are the read only font images and the books drive
+rw_disks() { awk '$1 ~ /^\/dev\// && $4 ~ /(^|,)rw(,|$)/ {print $2}' /proc/mounts || echo "the list of disks could not be read"; }
+
+up() { cut -d. -f1 /proc/uptime; }
+# To the log and to the kernel. Amazon's kernel keeps its last 16 KB of messages in memory the bootloader leaves alone,
+# and shows them again, with a # in front, 20 seconds after a restart by the chip. That needs no disk.
+say() { echo "$*"; echo "kos: $*" >/dev/kmsg; }
+# The log to partition 3, also after it was made read only. mount gets the device too: from the folder alone it takes the
+# old options out of /proc/mounts, and ext3 refuses the "relatime" in there (seen on the Kindle, CHIP-DIAG1.txt).
+keep() { mount -n -o remount,rw $(awk '$2 == "/var/local" {print $1}' /proc/mounts) /var/local && cp $LOG $KEPT && sync; }
+# A restart that comes for certain, after $1 seconds or 20 later. The ordinary one goes through every driver's
+# shutdown, the same way as the jump, and can hang in the same place. wdog_rst writes the chip's register and
+# needs no driver's help, no storage and no other program. Amazon's own reboot_on_hang ends in it too.
+# As long as the last words are not on partition 3 it comes first: only then does the kernel show its messages again.
+end_in() {
+	( sleep $(($1 + 20)); while :; do echo 1 >$WDT/wdog_rst; sleep 5; done ) &
+	( sleep $1; [ -e $RUN/saved ] || echo 1 >$WDT/wdog_rst; reboot -n -f ) &
+}
+
+# second half: nobody is connected any more, everything runs from memory
+case "$1" in --now|--now-chip)
+	echo 10 >/proc/sys/kernel/panic		# a crash in a driver restarts, it does not limp on
+	echo 1 >/proc/sys/kernel/panic_on_oops
+	rm -f $RUN/saved
+	end_in 240				# if anything below gets stuck
+	exec >>$LOG 2>&1 </dev/null
+	back() {	# does not come back
+		say "gave up: $*"
+		echo "restarting into the kernel on the chip"
+		end_in 10
+		( keep; grep -q '^gave up' $KEPT && : >$RUN/saved ) &	# not waited for, the storage may be stuck
+		while :; do sleep 60; done
+	}
+	began=$(up)
+	cd $RUN || back "there is no $RUN"
+	sleep 2
+	date
+	# cron first: it does not end with the two below, and the spare login's job in it loads the USB driver again
+	timeout -t 5 initctl stop cron
+	( stop x; stop lab126 ) &
+	i=0; while kill -0 $! 2>/dev/null && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
+	echo "services stopped after $i seconds"
+	for m in g_ether g_file_storage ar6003; do
+		grep -q "^$m " /proc/modules || continue
+		i=0; until rmmod $m || [ $i -ge 10 ]; do sleep 1; i=$((i + 1)); done
+	done
+	grep -q -e '^g_ether ' -e '^g_file_storage ' -e '^ar6003 ' /proc/modules && back "a driver could not be unloaded"
+	echo performance >$CPU/scaling_governor
+	sleep 1
+	[ "$(cat $CPU/scaling_cur_freq)" = "$(cat $CPU/cpuinfo_max_freq)" ] || back "the CPU did not go to full speed"
+	say "drivers unloaded, CPU at full speed, making the disks read only next"
+	cp $LOG $KEPT 2>/dev/null
+	./kos-kexec --quiet
+	d=$(rw_disks); [ -z "$d" ] || back "still writable:" $d
+	say "the disks are read only"
+	if [ "$1" != --now ]; then	# --chip ends in here whatever happens: back does not come back
+		# The record goes to the storage before the test, once the disks are read only nothing can be written.
+		[ $(($(up) - began)) -le 150 ] || back "chip: too late, the four minutes would run out during the test"
+		n=$(cat $RTC); [ "${n:-0}" -gt 0 ] || back "chip: no clock"
+		# From the record on a crash waits 60 seconds with its restart, so that it cannot be taken for the chip
+		echo 60 >/proc/sys/kernel/panic; [ "$(cat /proc/sys/kernel/panic)" = 60 ] || back "chip: a crash could be taken for the chip"
+		say "chip: armed rtc=$n boot=$(cat /proc/sys/kernel/random/boot_id)"
+		keep && grep -q "^chip: armed rtc=$n " $KEPT || back "chip: no record could be written"
+		./kos-kexec --quiet
+		d=$(rw_disks); [ -z "$d" ] || back "still writable:" $d
+		# Amazon's driver feeds every 10 seconds only, so with 5 the chip runs out in between
+		echo 5 >$WDT/mxc_wdt_timeout
+		sleep 60
+		echo 127 >$WDT/mxc_wdt_timeout
+		back "chip: 60 seconds and no restart"
+	fi
+	# The chip's own watchdog cannot be stopped once it runs. From here it has 90 seconds:
+	# a hang before our kernel takes it over ends in a restart from the chip.
+	echo 90 >$WDT/mxc_wdt_timeout
+	./kos-kexec --go kernel.img
+	back "the start was refused"
+esac
+
+# In the first start after --chip. It must have begun within 45 seconds of the record: the chip needs 16 at most, the disks
+# and the bootloader some seconds more, and every other way out, a crash too, takes 60 or more.
+if [ "$1" = --chip-result ]; then
+	said() { { dmesg; cat /var/log/messages; } 2>/dev/null | grep "$1" | tail -1; }
+	no() { l=$(said '# .*kos: '); [ -z "$l" ] || echo "the last words in the kernel's memory: ${l#*kos: }"; echo "chip: NOT PROVEN, $*"; exit 1; }
+	began=$(($(cat $RTC) - $(up)))	# before the wait: Amazon's system sets this clock 48 seconds after its start
+	# Amazon's kernel says how it was restarted, but only 20 seconds after its start and later
+	while w=$(said 'def:[a-z]*:reset='); [ -z "$w" ] && [ $(up) -lt 90 ]; do sleep 2; done
+	[ -s $KEPT ] || no "there is no $KEPT"
+	! grep '^gave up' $KEPT || no "the script restarted the Kindle, not the chip"
+	l=$(grep '^chip: armed rtc=[0-9]* boot=' $KEPT | tail -1)
+	[ -n "$l" ] || no "it did not get as far as the test"
+	n=${l#*rtc=}; n=${n%% *}
+	[ "${l#*boot=}" != "$(cat /proc/sys/kernel/random/boot_id)" ] || no "there was no restart yet"
+	s=$((began - n))
+	[ $s -ge 0 ] && [ $s -le 45 ] || no "this start began $s seconds after the record, not within 45"
+	# user_reboot is every restart a program orders and every crash (arch/arm/mach-mx5/system.c). The chip cannot set that mark
+	w=${w#*reset=}; w=${w%%[:,]*}
+	case "$w" in user_reboot) no "Amazon's kernel calls it an ordered restart or a crash" ;; '') no "Amazon's kernel did not say how it was restarted" ;; esac
+	case "$(said '# .*kos: ')" in *'gave up'*) no "the script restarted the Kindle, not the chip" ;; esac
+	echo "chip: PASSED, Amazon's kernel says reset=$w, this start began $s seconds after the record"; exit 0
+fi
+
+check=; system=; img=; chip=
+if [ "$1" = --chip ]; then [ $# != 1 ] || chip=1
+else for a in "$@"; do case $a in --check) check=1 ;; --system) system=1 ;; -*) img=; break ;; *) img=$a ;; esac; done; fi
+[ -n "$img$chip" ] || { sed -n '5,13s/^# *//p' "$0"; exit 2; }
+[ "$(id -u)" = 0 ] || die "only root can do this"
+grep -q 'MX50 YOSHIME' /proc/cpuinfo || die "this is not a Paperwhite 1"
+[ "$(uname -r)" = 2.6.31-rt11-lab126 ] || die "the module fits kernel 2.6.31-rt11-lab126 only, this is $(uname -r)"
+[ -n "$chip" ] || [ -f "$img" ] || die "no file $img"
+[ -w $WDT/mxc_wdt_timeout ] && [ -w $WDT/wdog_rst ] || die "the watchdog is not where it should be"
+[ -r $CPU/cpuinfo_max_freq ] || die "the CPU speed cannot be set"
+
+mkdir -p $RUN && cp "$HERE/kos_kexec.ko" "$HERE/kos-kexec" "$HERE/kexec-boot" $RUN/ && rm -f $RUN/kernel.img || die "no room in memory"
+[ -n "$chip" ] || cp "$img" $RUN/kernel.img || die "no room in memory"
+chmod 755 $RUN/kos-kexec $RUN/kexec-boot
+grep -q '^kos_kexec ' /proc/modules && rmmod kos_kexec
+insmod $RUN/kos_kexec.ko || { dmesg | tail -5; die "the module does not load"; }
+if [ -n "$chip" ]; then	# no kernel is loaded or copied, so there is nothing that could be started
+	[ "$(cat $RTC)" -gt 0 ] || { rmmod kos_kexec; die "there is no clock that runs through a restart"; }
+	rm -f $LOG $KEPT; sync
+	[ ! -e $KEPT ] || { rmmod kos_kexec; die "the old $KEPT cannot be removed"; }
+	echo "The chip's test starts in a few seconds; this connection ends. The Kindle restarts by itself."
+	echo "After that: kexec-boot --chip-result"
+	setsid /bin/sh $RUN/kexec-boot --now-chip >/dev/null 2>&1 </dev/null &
+	exit 0
+fi
+$RUN/kos-kexec --load $RUN/kernel.img || { dmesg | tail -5; rmmod kos_kexec; die "see above"; }
+if [ -n "$check" ]; then
+	dmesg | grep kos_kexec: | tail -3
+	rmmod kos_kexec; rm -f $RUN/kernel.img
+	echo "check passed, nothing was started"; exit 0
+fi
+if [ -z "$system" ]; then echo "made by kexec-boot" >/mnt/us/RESCUE && sync || die "no RESCUE file could be made on the books drive"
+else rm -f /mnt/us/RESCUE; fi
+echo "Starting in a few seconds; this connection ends. Give it three minutes."
+echo "Our kernel answers at 192.168.15.244 port 2223 as kindle-rescue. If Amazon's screen comes back instead, it did not"
+echo "work, and /var/local/kexec-boot.log says how far this side got."
+setsid /bin/sh $RUN/kexec-boot --now >/dev/null 2>&1 </dev/null &
+exit 0

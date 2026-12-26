@@ -1,0 +1,159 @@
+#!/bin/sh
+# Runs KOReader until it ends. Started by /etc/sv/reader/run, which starts it again.
+#   kos-reader hung      called by kosd when KOReader has not answered the power button: ends it
+APP=/opt/koreader
+LOG=/data/log/reader.log
+UPD=/mnt/us/koreader/ota/koreader.updated.tar
+CUR=/mnt/us/koreader-app
+KO=/mnt/us/koreader
+RUN=/run/kos
+say() { echo "kos-reader: $*" >>$LOG; }
+up() { cut -d. -f1 /proc/uptime; }
+unsay() { sed -i "/^$1/d" $RUN/notice 2>/dev/null; [ -s $RUN/notice ] || rm -f $RUN/notice; }	# no longer true
+
+if [ "${1:-}" = hung ]; then
+	# Only a KOReader that has had time to start. $RUN/reading holds when that was.
+	p=$(cat /etc/service/reader/supervise/pid 2>/dev/null); t=$(cat $RUN/reading 2>/dev/null)
+	[ -n "$p" ] && [ -n "$t" ] && [ $(($(up) - t)) -ge 60 ] || exit 0
+	say "KOReader does not answer, ending it"
+	pkill -KILL -P "$p"
+	exit 0
+fi
+rm -f $RUN/reading
+
+# Without the books drive KOReader has nowhere to read or write. Say so and wait for it.
+if [ -r $RUN/boot.env ] && [ "$(kos-storage state)" = missing ]; then
+	kos-notice "The books drive cannot be opened. swyr keeps trying. The login over the cable works."
+	# five times, then once an hour, as every check may write to the drive. Drive mode may mount it meanwhile.
+	i=0
+	until { { [ $i -lt 5 ] || [ $((i % 60)) = 0 ]; } && kos-storage mount check; } || [ "$(kos-storage state)" != missing ]; do sleep 60; i=$((i + 1)); done
+	unsay 'The books drive cannot'
+fi
+
+# No network's name in what leaves the Kindle (this log is copied to the books drive and to the Mac). 2-kos.lua keeps
+# them out, this is for older lines and for a KOReader without it.
+nameless() {
+	grep -q 'NetworkMgr.*\(lease_ssid\|network\|ssid\)' "$1" 2>/dev/null || return 0
+	LC_ALL=C sed -e 's/lease_ssid= .* ), forcing/lease_ssid= (left out) ), forcing/' \
+		-e 's/\(NetworkMgr.*\(lease_ssid set to\|onnected to network\|Current network:\|preferred network\|attempt on ssid:\)\) .*/\1 (left out)/' "$1" >"$1.new" 2>/dev/null &&
+		! cmp -s "$1" "$1.new" && cat "$1.new" >"$1"
+	rm -f "$1.new"
+}
+nameless $LOG; nameless /mnt/us/kindle-os/reader-failed.log
+
+[ -f $LOG ] && [ "$(wc -c 2>/dev/null <$LOG || echo 0)" -gt 500000 ] && { tail -c 200000 $LOG >$LOG.new; mv -f $LOG.new $LOG; }
+
+# An update KOReader downloaded from its own menu. It is unpacked beside the present one, gets
+# this system's additions, has to start, and is then mounted over the copy in the image, which
+# never changes and stays the fallback. ".for" says which image it was made for.
+if [ -s $UPD ]; then
+	swyr-screen updating
+	say "installing the KOReader update"
+	rm -rf $CUR.new; mkdir -p $CUR.new
+	if tar -xf $UPD -C $CUR.new && kos-adapt $CUR.new/koreader >>$LOG 2>&1 &&
+		( cd $CUR.new/koreader && ./luajit -e 'require("setupkoenv"); require("ffi/util")' ) >>$LOG 2>&1; then
+		kos-storage umount-app
+		rm -rf $CUR
+		mv $CUR.new/koreader $CUR && cp /etc/kos-release $CUR/.for
+		rm -f $UPD
+		say "updated to $(cat $CUR/git-rev)"
+	else
+		say "the update does not fit this system, keeping the present version"
+		mv -f $UPD $UPD.failed
+	fi
+	rm -rf $CUR.new
+	sync
+	kos-storage mount
+fi
+kos-ko-prepare
+
+# Once per installation, and again when the settings were reset, lost or damaged: then the key is
+# gone. uninstall-a.sh leaves the swyr settings as .from-swyr: then it is a new installation.
+B4=$KO/settings.reader.lua.from-swyr
+if [ ! -e /data/koreader-setup-done ] || [ -e $B4 ] || ! grep -q '\["screensaver_dir"\]' $KO/settings.reader.lua 2>/dev/null; then
+	if kos-first-run >>$LOG 2>&1; then
+		: >/data/koreader-setup-done
+		[ ! -e $B4 ] || mv -f $B4 $B4.old
+	else say "the setup did not work, trying again at the next start"; fi
+fi
+
+# KOReader takes its SSH server for running as long as this file is there. After drive mode it is not.
+P=/tmp/dropbear_koreader.pid
+[ ! -e $P ] || case "$(readlink "/proc/$(cat $P)/exe")" in */koreader/dropbear*) ;; *) rm -f $P ;; esac
+
+cd $APP || exit 1
+export KO_HOME=/mnt/us/koreader
+export STARDICT_DATA_DIR=/mnt/us/koreader/data/dict
+export EXT_FONT_DIR="/mnt/us/fonts;/mnt/us/koreader/fonts"
+export LC_ALL=en_US.UTF-8
+[ -s /etc/TZ ] && { TZ="$(cat /etc/TZ)"; export TZ; }
+
+# An update on which swyr's own patch stops half way (a name inside KOReader changed) runs, but
+# without the light, the way back from drive mode, its updater. 2-kos.lua makes "fitting" as its
+# first act and "fitted" as its last. A minute is enough for what is between them.
+rm -f $RUN/fitting $RUN/fitted $RUN/unfit
+if kos-storage has-update 2>/dev/null; then
+	(
+		sleep 60
+		[ -e $RUN/fitting ] && [ ! -e $RUN/fitted ] && [ "$(cat $RUN/reading 2>/dev/null)" = "$(cat $RUN/reading.watched)" ] || exit 0
+		: >$RUN/unfit
+		pkill -KILL -P $$
+	) &
+	W=$!
+else W=; fi
+
+date "+kos-reader: %F %T starting KOReader $(cat git-rev)" >>$LOG
+start=$(up)
+echo "$start" >$RUN/reading; cp $RUN/reading $RUN/reading.watched
+./reader.lua "$@" >>$LOG 2>&1
+rc=$?
+rm -f $RUN/reading
+[ -z "$W" ] || kill $W 2>/dev/null
+ran=$(($(up) - start))
+say "KOReader ended with code $rc after $ran seconds"
+drop_update() {
+	say "$1, going back to the built in one"
+	cd /; kos-storage umount-app; rm -rf $CUR.failed; mv $CUR $CUR.failed
+	kos-notice "$1. swyr uses the KOReader it came with again."
+	exit 1
+}
+[ ! -e $RUN/unfit ] || drop_update "The updated KOReader does not fit swyr"
+[ $rc -eq 85 ] && exit 0
+[ $rc -eq 0 ] && exit 0
+A=$(cat $RUN/set-aside 2>/dev/null)
+[ $ran -ge 60 ] && { rm -f $RUN/crashes $RUN/set-aside; exit 0; }
+
+# It died young. After four in a row, first give up an update, then try without the owner's files on the
+# drive (settings, plugins, patches), then give up this system.
+n=$(( $(cat /run/kos/crashes 2>/dev/null || echo 0) + 1 )); echo $n >/run/kos/crashes
+[ $n -lt 4 ] && exit 1
+rm -f /run/kos/crashes
+if kos-storage has-update 2>/dev/null; then drop_update "The updated KOReader keeps failing"; fi
+if [ -r $RUN/boot.env ] && [ -d $KO ] && [ -z "$A" ]; then
+	A=set-aside; i=1; while [ -e $KO/$A ]; do i=$((i + 1)); A=set-aside-$i; done
+	mkdir $KO/$A && for f in settings.reader.lua settings.reader.lua.old plugins patches; do [ ! -e $KO/$f ] || mv $KO/$f $KO/$A/; done
+	sync
+	echo $A >$RUN/set-aside
+	say "KOReader keeps failing, trying without the settings, plugins and patches, they are in koreader/$A"
+	kos-notice "KOReader failed four times. It was started without your settings, plugins and patches. They are kept on the books drive in koreader/$A."
+	exit 1
+fi
+if [ -n "$A" ] && [ -d "$KO/$A" ]; then
+	# That was not it. The owner's files come back, what was made meanwhile takes its place in the folder.
+	mkdir -p "$KO/$A/new"
+	for f in settings.reader.lua settings.reader.lua.old plugins patches; do
+		[ -e "$KO/$A/$f" ] || continue
+		[ ! -e "$KO/$f" ] || mv "$KO/$f" "$KO/$A/new/"
+		mv "$KO/$A/$f" $KO/
+	done
+	mv "$KO/$A" "$KO/tried-$(date +%s)"; rm -f $RUN/set-aside; unsay 'KOReader failed four times'
+	sync
+	say "it fails without them too: settings, plugins and patches put back"
+fi
+say "KOReader keeps failing"
+cd /
+nameless $LOG
+[ ! -d /mnt/us/kindle-os ] || cp $LOG /mnt/us/kindle-os/reader-failed.log
+kos-health failed "KOReader failed four times in a row"
+sleep 30
+exit 1

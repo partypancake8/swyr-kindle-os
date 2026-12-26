@@ -1,0 +1,15 @@
+#!/bin/sh
+# Keeps Amazon's system awake, so that the login stays reachable without the power button.
+# Called by the spare login's start script (cron, every 2 minutes), on every start of Amazon's
+# system. Amazon's power service forgets the setting when it restarts, so it is set every time.
+# swyr has no such cron and no such path, and boot.env is tested on top of that.
+PATH=/usr/local/bin:/bin:/usr/bin:/usr/sbin:/sbin; export PATH
+[ ! -e /run/kos/boot.env ] || exit 0
+up=$(cut -d. -f1 /proc/uptime)
+[ "$up" -ge 300 ] || exit 0		# Amazon's reader program needs the first minutes for itself
+if ! initctl status framework 2>/dev/null | grep -q 'start/running'; then
+	[ "$up" -ge 420 ] || exit 0	# it did not come up: sleep is due after 10 minutes and cron calls every 2, so do not wait longer
+fi
+timeout -t 20 lipc-set-prop com.lab126.powerd preventScreenSaver 1
+echo "$up s after power on: preventScreenSaver set, code $?" >/var/run/kindle-owner-awake
+exit 0

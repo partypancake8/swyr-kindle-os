@@ -1,0 +1,120 @@
+The watchdog is no longer fed by the kernel for ever: only for 120 seconds after the
+driver started, or as long as mxc_wdt_kernel_feed says. A start that hangs with its
+clock still running is ended by the chip, at most 127 seconds after the last feeding.
+Nothing here is exported or in a header, so modules built before it still fit.
+--- a/drivers/watchdog/mxc_wdt.c
++++ b/drivers/watchdog/mxc_wdt.c
+@@ -91,6 +91,29 @@
+ static int mxc_watchdog_stopped = 0;
+ 
+ /*
++ * How long the timer above goes on feeding. It used to do so for ever, and then a
++ * start that hangs with its clock still running was never ended. Now it stops
++ * KERNEL_FEED_SECS after the driver started, unless user space says otherwise in
++ * mxc_wdt_kernel_feed: a number of seconds from now, 0 for not any more, or "always".
++ */
++#define KERNEL_FEED_SECS	120
++static int feed_always;
++static unsigned long feed_end;
++
++static int kernel_feeds(void)
++{
++	return feed_always || time_before(jiffies, feed_end);
++}
++
++static ssize_t
++show_mxc_wdt_kernel_feed(struct device *dev, struct device_attribute *attr, char *buf);
++
++static ssize_t
++store_mxc_wdt_kernel_feed(struct device *dev, struct device_attribute *attr, const char *buf, size_t count);
++
++static DEVICE_ATTR(mxc_wdt_kernel_feed, 0644, show_mxc_wdt_kernel_feed, store_mxc_wdt_kernel_feed);
++
++/*
+  * TESTING ONLY
+  *
+  * Provide a way to increase the timeout when running stress tests
+@@ -117,6 +140,10 @@
+ 
+ static void do_watchdog_timer(unsigned long unused)
+ {
++	if (!kernel_feeds()) {
++		printk(KERN_WARNING "mxc_wdt: the kernel stops feeding the watchdog, restart in %u seconds unless somebody else does\n", timer_margin);
++		return;
++	}
+ 	mxc_wdt_ping(wdt_base_reg);
+ 	if (!mxc_watchdog_stopped)
+ 		mod_timer(&wdt_timer, jiffies + msecs_to_jiffies(WATCHDOG_PING_THRESHOLD));
+@@ -125,8 +152,34 @@
+ static ssize_t
+ store_mxc_wdt_keepalive(struct device *dev, struct device_attribute *attr,
+ 			const char *buf, size_t count)
++{
++	mxc_wdt_ping(wdt_base_reg);
++	return count;
++}
++
++static ssize_t
++show_mxc_wdt_kernel_feed(struct device *dev, struct device_attribute *attr, char *buf)
+ {
++	if (feed_always)
++		return sprintf(buf, "always\n");
++	return sprintf(buf, "%ld\n", kernel_feeds() ? (long)(feed_end - jiffies) / HZ : 0L);
++}
++
++static ssize_t
++store_mxc_wdt_kernel_feed(struct device *dev, struct device_attribute *attr, const char *buf, size_t count)
++{
++	unsigned secs = 0;
++	int always = !strncmp(buf, "always", 6);
++
++	if (!always && (sscanf(buf, "%u", &secs) != 1 || secs > 86400))
++		return -EINVAL;
++	feed_end = jiffies + secs * HZ;
++	feed_always = always;
+ 	mxc_wdt_ping(wdt_base_reg);
++	if (kernel_feeds() && !mxc_watchdog_stopped)
++		mod_timer(&wdt_timer, jiffies + msecs_to_jiffies(WATCHDOG_PING_THRESHOLD));
++	else
++		del_timer_sync(&wdt_timer);
+ 	return count;
+ }
+ 
+@@ -385,7 +438,9 @@
+ 
+ 	init_timer(&wdt_timer);	
+ 	wdt_timer.function = do_watchdog_timer;
++	feed_end = jiffies + KERNEL_FEED_SECS * HZ;
+ 	mod_timer(&wdt_timer, jiffies + msecs_to_jiffies(WATCHDOG_PING_THRESHOLD));
++	pr_info("MXC Watchdog: the kernel feeds it for %d seconds\n", KERNEL_FEED_SECS);
+ 	pr_info("MXC Watchdog: Started %d millisecond watchdog refresh\n", WATCHDOG_PING_THRESHOLD);
+ 
+ 	if (device_create_file(&pdev->dev, &dev_attr_mxc_wdt_timeout) < 0)
+@@ -394,6 +449,11 @@
+ 	if (device_create_file(&pdev->dev, &dev_attr_mxc_wdt_keepalive) < 0)
+ 		printk(KERN_ERR "watchdog: error creating mxc_wdt_keepalive file\n");
+ 
++	if (device_create_file(&pdev->dev, &dev_attr_mxc_wdt_kernel_feed) < 0) {
++		printk(KERN_ERR "watchdog: error creating mxc_wdt_kernel_feed file\n");
++		feed_always = 1;	/* nobody could take over */
++	}
++
+ 	if (device_create_file(&pdev->dev, &dev_attr_wdog_rst) < 0)
+ 		printk (KERN_ERR "Error - could not create wdog_rst file\n");
+ 
+@@ -409,6 +469,7 @@
+ {
+ 	mxc_wdt_disable(wdt_base_reg);
+ 	pr_info("MXC Watchdog # %d shutdown\n", dev_num);
++	mxc_watchdog_stopped = 1;
+ 	del_timer_sync(&wdt_timer);
+ }
+ 
+@@ -420,6 +481,7 @@
+ 	pr_info("MXC Watchdog # %d removed\n", dev_num);
+ 	device_remove_file(&pdev->dev, &dev_attr_mxc_wdt_timeout);
+ 	device_remove_file(&pdev->dev, &dev_attr_mxc_wdt_keepalive);
++	device_remove_file(&pdev->dev, &dev_attr_mxc_wdt_kernel_feed);
+ 	device_remove_file(&pdev->dev, &dev_attr_wdog_rst);
+ 	del_timer_sync(&wdt_timer);
+ 	return 0;

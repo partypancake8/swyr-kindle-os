@@ -1,0 +1,5 @@
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+PS1='rescue:\w# '
+[ -s /run/why ] && echo "Staying here because: $(cat /run/why)."
+echo "flash-kernel FILE   flash-root FILE   mount-books [ro|rw|off]   leave-rescue"
+echo "Partition 3 (settings) is at /p3. Log: /run/rescue.log and dmesg."

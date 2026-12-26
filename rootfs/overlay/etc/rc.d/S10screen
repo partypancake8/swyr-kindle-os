@@ -1,0 +1,28 @@
+#!/bin/sh
+# The e-ink driver and the boot picture.
+[ "$1" = start ] || exit 0
+[ -e /run/kos/on-device ] || exit 0
+if [ ! -e /dev/fb0 ]; then
+	# The panel's waveform lives in its own small area of the storage chip, written
+	# there for this very panel by the stock system. It is only read.
+	modprobe eink_fb_waveform
+	mkdir -p /mnt/wfm
+	used=
+	for l in 13 12 11 10; do
+		[ -b /dev/loop$l ] || mknod /dev/loop$l b 7 $l
+		losetup /dev/loop$l >/dev/null 2>&1 && continue
+		losetup -r -o $((4096 * 7233)) /dev/loop$l /dev/mmcblk0 || continue
+		used=/dev/loop$l
+		mount -t vfat -o ro $used /mnt/wfm
+		break
+	done
+	[ -s /mnt/wfm/waveform_to_use.gz ] || echo "waveform file missing, the driver falls back to its built in one"
+	modprobe mxc_epdc_fb default_panel_hw_init=1 default_update_mode=1
+	echo "" >/proc/wf/path
+	grep -q ' /mnt/wfm ' /proc/mounts && umount /mnt/wfm
+	[ -n "$used" ] && losetup -d $used
+	i=0; while [ ! -e /dev/fb0 ] && [ $i -lt 20 ]; do usleep 250000; mdev -s; i=$((i + 1)); done
+	[ -e /dev/fb0 ] || { echo "no screen"; exit 1; }
+fi
+swyr-screen boot
+exit 0

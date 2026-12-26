@@ -1,0 +1,58 @@
+#!/bin/busybox sh
+# start-note get NAME | put NAME "WORD NUMBER" | clear       NAME: looks, screen or dark
+# What rescue is about to touch and how often that ended in a crash or a hang, one start after the other. It has to be written before any
+# file system is mounted, so it lies in none: bytes 4096, 4608 and 5120 of partition 4, in the empty 8192 bytes before the books drive's volume.
+# NOTHING OF OURS IS EVER WRITTEN INTO A VOLUME THAT HOLDS OR COULD HOLD BOOKS. So everything here has to be just as on this Kindle, or
+# nothing is written: a small partition table and no FAT boot sector at the start, one entry of a FAT type, a FAT volume where it points, and
+# nothing but zeros and notes of ours between the two.
+# Code 0: done. 1: no place for a note, nothing written. 3: a note of ours that was cut off while it was written: "clear" takes it away
+DEV=${KOS_BOOKSDEV:-/dev/mmcblk0p4}
+no() { echo "no start note: $*"; exit 1; }
+hex() { dd if="$DEV" bs=512 skip=$1 count=1 2>/dev/null | od -An -v -tx1 | tr -d ' \n'; }	# a sector: 1024 digits
+at() { echo "${h:$(($1 * 2)):$(($2 * 2))}"; }	# at BYTE COUNT: out of the sector in $h
+fat() { # does the sector in $h begin as a FAT volume, or anything else that starts with a jump, does? One sign is enough
+	case "$h" in eb??90*|e9*) return 0 ;; esac
+	case "$(at 54 3) $(at 82 3)" in *464154*) return 0 ;; esac
+	case "$(at 11 2)" in 0002|0004|0008|0010) return 0 ;; esac
+	return 1
+}
+kind() { # kind SECTOR: zero, note, torn or other
+	z=$(hex $1 | sed 's/\(00\)*$//'); [ -n "$z" ] || { echo zero; return; }
+	x=$(dd if="$DEV" bs=512 skip=$1 count=1 2>/dev/null | tr -d '\0'; echo .); x=${x%.}; nl='
+'
+	case "$x" in "swyr note "*"$nl") l=${x#swyr note }; l=${l%"$nl"} ;; *) l= ;; esac
+	# no zero in it, no second line, only letters, digits and spaces
+	if [ $((${#z} / 2)) = ${#x} ] && [ -n "$l" ] && [ ${#l} -le 40 ]; then case "$l" in *[!a-z0-9\ ]*) ;; *) echo note; return ;; esac; fi
+	# the head of our word, and nothing behind the 64 bytes that a note can have
+	case "$z" in 73777972*) [ ${#z} -gt 128 ] || { echo torn; return; } ;; esac
+	echo other
+}
+[ "$(dd if="$DEV" bs=512 count=17 2>/dev/null | wc -c)" = 8704 ] || no "partition 4 cannot be read"
+h=$(hex 0)
+[ "$(at 510 2)" = 55aa ] || no "partition 4 does not begin with a partition table"
+! fat || no "partition 4 begins with a volume, not with a partition table"
+case "$(at 446 1)" in 00|80) ;; *) no "partition 4 does not begin with a partition table" ;; esac
+case "$(at 450 1)" in 0b|0c) ;; *) no "the table in partition 4 has no FAT volume as its first entry" ;; esac
+[ -z "$(at 462 48 | tr -d 0)" ] || no "the table in partition 4 has more than one entry"
+from=$((0x$(at 457 1)$(at 456 1)$(at 455 1)$(at 454 1)))
+[ -n "$(at 458 4 | tr -d 0)" ] && [ $from -ge 16 ] || no "the books volume does not begin at 8192 bytes or later"
+h=$(hex $from); case "$h" in eb??90*|e9*) ;; *) h= ;; esac
+[ "$(at 510 2)" = 55aa ] && case "$(at 11 2)" in 0002|0004|0008|0010) ;; *) false ;; esac || no "no FAT volume begins where the table in partition 4 says"
+[ -z "$({ dd if="$DEV" bs=512 skip=1 count=7; dd if="$DEV" bs=512 skip=11 count=5; } 2>/dev/null | tr -d '\0' | head -c 1 | od -An -tx1)" ] || no "something stands between the table and the volume in partition 4"
+torn=
+for s in 8 9 10; do
+	case $(kind $s) in zero|note) ;; torn) [ -z "$torn" ] || no "two of the three sectors in partition 4 are neither empty nor a whole note"; torn=1 ;; *) no "bytes 4096 to 5631 of partition 4 hold something that is not ours" ;; esac
+done
+put() { # put SECTOR TEXT
+	{ [ -z "$2" ] || echo "swyr note $2"; head -c 512 /dev/zero; } | head -c 512 | dd of="$DEV" bs=512 seek=$1 conv=notrunc,fsync 2>/dev/null
+	[ -n "$KOS_BOOKSDEV" ] || echo 3 >/proc/sys/vm/drop_caches
+	[ "$(dd if="$DEV" bs=512 skip=$1 count=1 2>/dev/null | tr -d '\0')" = "${2:+swyr note $2}" ] || no "it cannot be written"
+}
+case "$2" in screen) s=9 ;; dark) s=10 ;; *) s=8 ;; esac
+case "$1" in
+clear) for s in 8 9 10; do put $s ""; done; exit 0 ;;
+get|put) [ -z "$torn" ] || { echo "no start note: one of ours was cut off while it was written, start-note clear takes it away"; exit 3; } ;;
+*) no "usage: start-note get NAME | put NAME TEXT | clear" ;;
+esac
+[ "$1" = get ] || { put $s "$3"; exit 0; }
+t=$(dd if="$DEV" bs=512 skip=$s count=1 2>/dev/null | tr -d '\0'); echo "${t#swyr note }"

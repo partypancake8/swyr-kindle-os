@@ -1,0 +1,3 @@
+#!/bin/sh
+# Goes back to the stock system when nobody could log in. In /etc/service.first.
+exec kos-health watch

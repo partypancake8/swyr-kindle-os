@@ -1,0 +1,113 @@
+#!/bin/sh
+# Service "wifi": brings wifi up at every start, before and without KOReader.
+# Networks come from two files in /data/wifi, format in PATHS.txt:
+#   wpa_supplicant.conf   put there by the installer; its networks are taken over once per change
+#   networks              the list kos-wifi and KOReader's menu use
+# While the start is on probation wifi is switched on again if anything switched it off.
+# After that KOReader's wifi switch decides; while it is on, a lost connection is brought back (below).
+# A chip that has failed is left alone until the next start (kos-wifi says 3 then).
+RUN=/run/kos
+DIR=/data/wifi
+NETS=$DIR/networks
+CONF=$DIR/wpa_supplicant.conf
+log() { echo "$(date '+%F %T') wifi: $*"; }
+hex() { printf %s "$1" | od -An -v -tx1 | tr -d ' \n'; }
+
+import() {
+	[ -s $CONF ] || return 0
+	sum=$(sha256sum $CONF | cut -d' ' -f1)
+	[ "$(cat $DIR/.imported 2>/dev/null)" != "$sum" ] || return 0
+	umask 077
+	tab="$(printf '\t')"
+	awk '
+		function val(l) { sub(/^[^=]*=/, "", l); sub(/[ \t\r]+$/, "", l); return l }
+		{ sub(/^[ \t]+/, "") }
+		/^network[ \t]*=[ \t]*\{/ { on = 1; s = p = k = ""; next }
+		on && /^ssid=/ { s = val($0) }
+		on && /^psk=/ { p = val($0) }
+		on && /^key_mgmt=/ { k = val($0) }
+		on && /^\}/ { on = 0; if (s != "") print s "\t" (p == "" ? "-" : p) "\t" (k == "" ? "WPA-PSK" : k) }
+	' $CONF >$RUN/wifi-import
+	cp $NETS $RUN/wifi-nets 2>/dev/null || : >$RUN/wifi-nets
+	while IFS="$tab" read -r s p k; do
+		case "$s" in \"*\") s="${s#\"}"; s=$(hex "${s%\"}") ;; *) s=$(printf %s "$s" | tr A-F a-f) ;; esac
+		case "$s" in ''|*[!0-9a-f]*) log "a network name was not understood, left out"; continue ;; esac
+		case "$k" in
+		*WPA-PSK*) case "$p" in
+			-) log "a network without its password was left out"; continue ;;
+			\"*\") p="${p#\"}"; p=$(hex "${p%\"}") ;;
+			*) p=$(hex "$p") ;;
+			esac ;;
+		*NONE*) p=- ;;
+		*) log "a network of the kind $k was left out"; continue ;;
+		esac
+		awk -v s="$s" '$1 != s' $RUN/wifi-nets >$RUN/wifi-nets2
+		echo "$s $p" >>$RUN/wifi-nets2
+		mv $RUN/wifi-nets2 $RUN/wifi-nets
+	done <$RUN/wifi-import
+	if cp $RUN/wifi-nets $NETS.new && mv $NETS.new $NETS && echo "$sum" >$DIR/.imported; then
+		log "networks known: $(wc -l <$NETS)"
+	else log "could not save the networks"; fi
+	rm -f $RUN/wifi-import $RUN/wifi-nets
+	umask 022
+}
+# kos-firmware hands the chip its files when the kernel could not call mdev for them.
+listen() {
+	[ -d "/proc/$(cat $RUN/uevent.pid 2>/dev/null || echo none)" ] && return
+	uevent kos-firmware >/dev/null 2>&1 &
+	echo $! >$RUN/uevent.pid
+}
+state() { kos-wifi status 2>/dev/null | sed -n 's/^wpa_state=//p'; }
+address() { ip addr show dev wlan0 2>/dev/null | grep -q 'inet '; }
+
+# Wifi is meant to be on and is not: nobody else tries again. wpa_supplicant leaves a network alone after
+# a few failed joins, and once did so for good on the Kindle (install/STAGE-A-RUN3.txt). So after 30 s
+# without a connection it is started afresh; after 30 s more the driver too, which is what helped there;
+# then after 5 minutes, 10, 20 and so on up to an hour wpa_supplicant only, since there may just be
+# no network in reach. The driver again only when a scan hears no network at all (kos-wifi renew, which also
+# asks the chip first whether it lives, and has a limit per day).
+# Connected but without an address counts too, from 3 minutes on. A failed chip never gets here.
+away=0; again=0
+missing() {	# $1 the state
+	limit=30; [ $again -lt 2 ] || limit=$((150 << (again - 1)))
+	[ $limit -le 3600 ] || limit=3600
+	[ "$1" != COMPLETED ] || [ $limit -ge 180 ] || limit=180
+	away=$((away + 10))
+	[ $away -ge $limit ] || return
+	log "not connected for $away s (${1:-no supplicant}), starting $([ $again = 1 ] && echo wifi || echo wpa_supplicant) again"
+	case $again in 0) kos-wifi again ;; 1) kos-wifi renew ;; *) kos-wifi renew deaf ;; esac
+	[ $? != 3 ] || { dead=1; log "no more tries before the next start"; }
+	away=0; [ $again -ge 7 ] || again=$((again + 1))
+}
+
+import
+[ -s $NETS ] || log "no saved network in $DIR"
+lost=0; first=1; dead=0
+while :; do
+	listen
+	# The driver tells of a failed chip in the kernel's log only, which is small and forgets. Asked for
+	# in every round, so that the mark is made in time (kos-wifi: such a driver is never unloaded).
+	[ $dead = 1 ] || ! kos-wifi failed || { dead=1; log "the chip has failed, wifi needs a restart"; }
+	if [ $dead = 0 ] && [ -s $NETS ] && [ ! -e $RUN/wifi-resume ]; then
+		s="$(state)"
+		if [ $first = 1 ] || { [ ! -e $RUN/healthy ] && [ -z "$s" ]; }; then
+			log "switching on"
+			kos-wifi up keep
+			case $? in
+			0) first=0 ;;
+			3) dead=1; log "no more tries before the next start" ;;
+			*) log "did not come up, trying again" ;;
+			esac
+		fi
+		if [ "$(state)" = COMPLETED ] && ! address; then lost=$((lost + 1)); else lost=0; fi
+		# once per connection: udhcpc goes on asking by itself, and missing() starts all of it afresh in time
+		if [ $lost = 3 ]; then log "connected without an address, asking again"; kos-wifi event wlan0 CONNECTED; fi
+
+		if address; then
+			[ $again = 0 ] || log "wifi has an address again"
+			away=0; again=0
+		elif [ $first = 1 ] || [ -e $RUN/wifi-off ] || [ -e $RUN/wifi-parted ]; then away=0
+		else missing "$s"; fi
+	else away=0; fi
+	sleep 10
+done

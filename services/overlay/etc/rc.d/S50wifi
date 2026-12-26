@@ -1,0 +1,4 @@
+#!/bin/sh
+# The service "wifi" switches it on. Here only a clean switch off on the way down.
+[ "$1" = stop ] || exit 0
+exec /usr/sbin/kos-wifi down

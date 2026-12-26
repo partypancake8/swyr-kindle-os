@@ -1,0 +1,16 @@
+#!/bin/busybox sh
+# Clears every reason this ramdisk had to stay and restarts the Kindle.
+[ ! -s /run/hold ] || { echo "not restarting: $(cat /run/hold)"; exit 1; }
+if grep -q ' /p3 ' /proc/mounts; then mount -o remount,rw /p3; else mount -t ext3 -o noatime /dev/mmcblk0p3 /p3; fi
+rm -f /p3/kindle-os/rescue-dark /p3/kindle-os/rescue-rewrites /p3/kindle-os/unheard
+rm -f /p3/kindle-os/tries && echo "start counter cleared"
+if mount-books rw; then
+	for f in /mnt/us/[Rr][Ee][Ss][Cc][Uu][Ee] /mnt/us/[Rr][Ee][Ss][Cc][Uu][Ee].[Tt][Xx][Tt]; do
+		[ -f "$f" ] && rm "$f" && echo "removed $f"
+	done
+	mount-books off
+fi
+umount /p3; umount /newroot 2>/dev/null
+sync
+echo "restarting"
+( sleep 1; reboot -f ) >/dev/null 2>&1 &

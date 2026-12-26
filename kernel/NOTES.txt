@@ -1,0 +1,106 @@
+KINDLE PAPERWHITE 1 KERNEL: WHAT IS OURS, HOW IT BOOTS, WHAT A NEWER KERNEL WOULD TAKE
+
+"Source" below is Amazon's own release for this model and firmware,
+Kindle_src_5.6.1.1_2634130033.tar.gz. File names are inside its linux-2.6.31 or uboot_2009.08 tarball.
+
+1. COMPILED BY US FROM SOURCE
+The whole kernel image, all 8 modules, u-boot, the rescue ramdisk's programs (section 5), and the compiler itself (Linaro GCC 4.5-2011.05-0, the same
+release the stock kernel was compiled with, plus binutils 2.21.1). That includes the e-ink controller and e-ink power
+chip drivers, touch, Wi-Fi driver, USB gadget, front light, battery, charger, power button, cover sensor, clock, sleep.
+No closed module and no prebuilt object file is involved. The source tree has none.
+
+2. BINARY DATA THAT REMAINS
+Loaded from the filesystem at run time (not in the kernel image):
+- Wi-Fi chip firmware, /opt/ar6k/target/AR6003/hw2.1.1/bin (and hw2.0). Runs on the Atheros AR6003's own processor, not
+  on the main CPU. The chip has no permanent program of its own, so without it there is no Wi-Fi. Atheros never published
+  the source. The paths are fixed in drivers/net/wireless/ar6003/os/linux/include/ar6000_drv.h.
+- E-ink waveform, /mnt/wfm/waveform_to_use.gz, and the original in the panel's own SPI flash. Voltage timing tables made by
+  E Ink for each batch of panels. It is data, not a program. Nobody can write it without E Ink's measurements.
+- Touch controller firmware, /lib/firmware/cyttsp. Already stored in the touch chip. Only needed to update it, so it can
+  be left out.
+Compiled into the kernel from number arrays in the source, so present in our image:
+- drivers/video/eink/waveform/builtin_waveform.h: a fallback waveform for 25 C only, used if /mnt/wfm is not mounted.
+- arch/arm/mach-mx5/sdma_script_code_mx50.h: Freescale's microcode for the chip's DMA engine.
+In the chip itself: the i.MX508 boot ROM, which cannot be changed.
+The bootloader on the device stays Amazon's build unless it is ever replaced. Our u-boot is a spare, see section 7.
+
+3. HOW THE KERNEL IS STORED AND LOADED
+From include/configs/imx50_yoshime3.h, common/image.c, common/main.c, board/imx50_yoshi/imx50_yoshi.c, the stock
+uImage header and the stock wfm_mount script. Offsets are bytes from the start of /dev/mmcblk0, before partition 1.
+  0x0001E000  256 KB   BIST, Amazon's test program with USB fastboot
+  0x0003F000    5 KB   idme: serial number, board id, "bootmode"
+  0x00041000   14 MB   main kernel  <- ours would go here
+  0x00E41000           diagnostics kernel, separate copy
+  0x01C41000           small FAT filesystem with the waveform (/mnt/wfm)
+u-boot itself sits in the eMMC's hardware boot partition 1, not in the area above.
+- Not a file and not in a numbered partition: a raw legacy uImage (64 byte header, then the plain uncompressed kernel).
+  Header fields: ARM, Linux, kernel, no compression, load 0x70008000, entry 0x70008000, CRC32 of header and data.
+- u-boot runs "bootm 0x41000": reads 14 MB to 0x70800000, checks the checksums, copies to 0x70008000 and jumps with machine
+  number 2955. Keep the image under 8 MB so the copy does not overlap its source. Ours is 5.4 MB with the ramdisk, stock 4.8 MB.
+- No signature check in this u-boot source. The .sig files in the update are checked by Amazon's update programs, not at boot.
+  On the sibling Kindle Touch (same chip, same slot) someone boots an unsigned kernel from 0x41000 this way (section 6).
+- u-boot passes no command line, so the one compiled into the kernel is used. Ours is the same as stock and as the one seen
+  on the device, with panic=10 added: root is /dev/mmcblk0p1, read only.
+- If the kernel in the slot fails its checksum, u-boot stops at a prompt that is only visible on the internal serial
+  pads. If it starts and fails before our ramdisk runs, there is no automatic fallback. After that point see RESCUE.txt. The diagnostics kernel is used only if "bootmode" in idme
+  says diags, or from that serial prompt.
+
+4. WHAT THE ROOT FILESYSTEM MUST DO WITH THIS KERNEL
+- The stock kernel carries a ramdisk whose first program is Amazon's recovery-util. Ours carries our own (section 5), which mounts
+  partition 1 read only and starts /sbin/init as process 1 with no /proc, /sys or /dev mounted. /sbin/init and /bin/sh must work.
+- usb0 is already up with 192.168.15.244 and 10.55.0.2. The ramdisk's SSH server is stopped first, so port 2223 is free.
+- The ramdisk adds one to kindle-os/tries on partition 3 at every start, only if partition 1 has /usr/sbin/kos-health. At 3 the next
+  start stays in rescue. Whoever decides that a start was good must delete the file, on stage C too. The whole list: RESCUE.txt, WHAT THE SYSTEM MUST DO.
+- Ship modules/lib/modules/2.6.31-rt11-kos. Stock modules will not load in this kernel, nor ours in the stock one.
+- Order for the screen: mount /mnt/wfm (loop at offset 0x1C41000), then eink_fb_waveform, then mxc_epdc_fb. Without the mount
+  the driver falls back to the 25 C table and the picture ghosts.
+- Others: cyttsp (touch), ar6003 (Wi-Fi, wpa_supplicant with -D wext). uinput and the UTF-8 name table are built in now, so modprobe for them is not needed.
+- USB: the controller driver (arcotg_udc_yoshime) and the cable network (g_ether) are built in and no longer exist as modules.
+  The network is switched with /sys/module/g_ether/parameters/on. To become a USB drive: write 0 there, then modprobe g_file_storage
+  (or g_serial). Back: modprobe -r g_file_storage, write 1, set the addresses again. While it is on, loading them fails with "busy".
+- Front light, battery, button and cover are built in: front light under /sys/devices/system/fl_tps6116x, power button and
+  cover arrive as uevents from misc devices yoshi_button and the hall sensor, sleep is "echo mem > /sys/power/state".
+
+5. THE RESCUE RAMDISK
+1.9 MB, uncompressed, inside the image. What it does and how to use it: RESCUE.txt. Everything in it is compiled here from published
+source, static, against musl 1.2.5: busybox 1.36.1, dropbear 2026.95, e2fsck and mke2fs from e2fsprogs 1.47.1, fsck.fat from dosfstools
+4.2, and screen-text.c (ours, with the kernel's own font). Plus our two e-ink modules, only loaded when it stays in rescue.
+Its host key was made once and is kept in /Users/owner/kindle-build/kernel/rescue/host_ed25519. It is inside every image
+built, so do not publish an image. The two login keys inside are only the public halves.
+The USB driver starts later than other built in drivers (late_initcall) and the network only when the ramdisk asks, to stay close to the moment
+Amazon loads them as modules. The network adapter has the same fixed addresses that services/ gives the module on Amazon's kernel.
+Device nodes exist only as lines of text for the kernel's cpio tool (rescue/make-list.sh). The scripts that run in containers stop if
+they are started anywhere else.
+
+6. A NEWER KERNEL ON THIS BOARD
+What exists (checked 2026-12-24):
+- Mainline Linux (7.4 tree) supports the i.MX50 chip: imx50.dtsi, and three boards: the Freescale board, Kobo Aura and
+  imx50-amazon-yoshi.dts, the Kindle 4. The Kindle 4 file covers only memory, serial port and eMMC. No Paperwhite 1 file.
+  Mainline also has the power chip (MC13892), e-ink power chip (tps65185.c), the AR6003 Wi-Fi driver (ath6kl), USB gadget, and
+  a Cypress touch driver of the same family (cyttsp_i2c.c).
+- https://github.com/AKoo7/kindle-d01200-mainline-port, published 2026-12-19: Linux 7.3.9 on the Kindle Touch, the closest
+  sibling. Its author reports working eMMC, power chip, e-ink screen with full waveform, touch and Wi-Fi, booted from the
+  normal kernel slot. One person's project a few days old. We did not test it.
+Missing for the Paperwhite 1:
+- a board file (pins, regulators, 1024x758 panel timing)
+- the e-ink controller driver: still not in mainline. The sibling's version would need the new panel and temperature handling
+- touch: check that the mainline Cypress driver matches this chip and its loader
+- front light, cover sensor, battery gauge and charging logic: no mainline drivers, to be ported from the 2.6.31 source
+- sleep: mainline's deep sleep code (pm-imx5.c) covers i.MX51 and i.MX53, not i.MX50. This decides battery life
+- KOReader expects the Kindle screen interface of the old driver, so the new one must offer the same calls
+Estimate for a person working on it with a serial cable soldered to the internal pads: days to a serial prompt with storage,
+some weeks to screen, touch and Wi-Fi starting from the sibling's work, months until sleep, battery life, charging and picture
+quality match the old kernel. Without the serial cable it is not practical.
+Conclusion: 2.6.31 is the right kernel to start with. Its real cost is age: it has had no security fixes since about 2010, so
+treat the Kindle as a device for a trusted network, with only key based SSH open.
+
+7. BOOTLOADER
+out-uboot/u-boot.bin, built from the same release (imx50_yoshime3, TYPE=prod). It compiles and has the i.MX boot header at 0x400.
+Amazon's update does not contain u-boot, so there was nothing to compare it with. Do not flash it: there is no benefit, and a
+bad bootloader cannot be repaired over USB with anything we have.
+
+8. FILES HERE
+build.sh (runs everything, with the Docker engine ../engine.sh names), build-inside.sh, docker/toolchain.Dockerfile, patches/, config-changes.txt (every option we
+changed and why), rescue/ (the ramdisk: root/, make-list.sh, build-userland.sh, screen-text.c), RESCUE.txt (also: what the bootloader does with a bad kernel), kexec/ (starts our kernel from
+memory under Amazon's system, nothing flashed: kexec/KEXEC.txt), test/ (the kernel for
+the emulated board and the rescue cases check.sh runs on it), check.sh, compare-stock.py and kallsyms.py (the comparison with Amazon's kernel).

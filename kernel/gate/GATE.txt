@@ -1,0 +1,443 @@
+THE GATE: BOTH KERNELS IN THE SLOT, AMAZON'S BY DEFAULT, OURS ON TRIAL UNDER THE WATCHDOG
+2026-12-25, changed after two reviews the same day (the second: sound for the first switch, the trial and stage B, not for stage C). Tried in emulation and against a pretend Kindle (kernel/check.sh part 16). Jobs A, B and C were run on the Kindle the same day (VERDICTS below). NOT in the slot: nothing of the gate was written there.
+
+gate.S, gate.bin       the gate, 444 bytes. In front of it a uImage header, together one sector of 512
+slot.py                on the Mac: makes the box, the blocks of every step with their sums
+gate-slot.sh           on the Kindle: one step of the writer
+kos_gate-amazon.ko     the mark from Linux, /proc/kos-gate, under Amazon's kernel.   kos_gate-ours.ko: the same under ours
+kos-sector             writes one sector of 512 bytes, for "switch" and "remove": sector 520 of /dev/mmcblk0, the first of the slot, and refuses every other
+gate-c.S, gate-c.bin, slot-c.py, gate-c-slot.sh    the gate of STAGE C, a second program, its box and its writer. Tried in emulation only. gate-c.S is reviewed: SOUND. The writer is reviewed once (REVIEW-GATE6) and mended after it, not reviewed again.
+kos-iram, kos_crash.ko, jobs/    the three device jobs.   build.sh: builds all of it.   emulate.py: the emulation
+
+
+BYTE LAYOUT (slot byte 0 = byte 266240 of /dev/mmcblk0 = its block 65 of 4096. The slot is 14680064 bytes, 3584 blocks)
+
+slot byte   block  length    what                                                         file in the box
+0           0      64        uImage header "swyr gate 1 2.6.31-rt11-lab126", load and entry 72000000, 448 bytes      gate.4k
+64          0      448       gate.bin, filled with 00
+512         0      4849152   Amazon's kernel from its byte 512 on, never written by us
+4849664     1184   512       copy of Amazon's first 512 bytes, then 00 to the end of the block                       copy.4k
+5177344     1264   4         the word: "ours" = ours is the default. Anything else = Amazon's. We write "amzn"       choice-amazon.4k, choice-ours.4k
+5242880     1280   5443584   our uImage c14b9822..., filled up with 00 to 1329 blocks                                ours.img
+10686464    2609   3993600   free, up to the diagnostics kernel at slot byte 14680064, which is not touched
+The mark: a register of the clock chip (SRTC LPGR, 53FA401C), on battery as long as there is one, unused by both kernels and by u-boot.
+  06200168 once      Linux asks for one start of ours        06280168 failed    that start did not prove good. Stays, Amazon's kernel until cleared
+  06240168 trying    the gate has just started ours          062C0168 damaged   our kernel's checksum was wrong.   Any other value: none
+  "damaged" is a note for people: the gate has no branch for it. A damaged kernel of ours is found by its sum again at each start that wants it.
+  Read: insmod kos_gate-amazon.ko; cat /proc/kos-gate     Clear: gate-slot.sh - - clear     "once" is written only by gate-slot.sh trial: the module
+  refuses it while there is no /var/run/kos-gate-trial, and it refuses every word with one of the bits 31 to 28.
+
+
+THE WORDS, and why no word may have one of the bits 31 to 28 (i.MX50 manual Rev. 2, 06/2015)
+The register outlives every reset, and the chip's own start-up program (the ROM, in front of u-boot) looks at it. No emulation here has that ROM.
+  bit 31  SW_ISO: cuts the clock chip off from the rest (p. 2967)
+  bit 30  SEC_BT: "ROM uses this bit to boot the media using redundant copy of firmware" (p. 2967). The manual describes it for NAND only (p. 423). There is no
+          second copy on our storage chip: obeyed, it would mean dark at every start until the battery is empty
+  bit 29  LPB_STS: the low power start (p. 2967)
+  bit 28  not in the manual. Users of this chip family say that with it the ROM takes its start settings from bits 25 to 0 after a watchdog reset; the manual only
+          names a "WDOG boot feature newly added into i.MX50 ROM", on unless a fuse is blown (p. 408)
+So these four are 0 in all nine words, which is the rule that counts. The second belt: IF the ROM took a word as start settings all the same, it should say what the
+fuses say. Such words exist. Start settings are laid out as in SRC_SBMR (p. 2905, 2906, 2910; the values p. 406, 407, 431, 432):
+  06......  bits 27 to 24: no test mode, "settings from the fuses", BOOT_MODE 10, internal start            ..2.....  BOOT_CFG3[5:4] = 10, port 3
+  ....01..  4 bits wide, 24 MHz, any program may run      ......68  BOOT_CFG1: 0110 = eMMC, ordinary start, 20 MHz, the slower and safer of the two
+  What differs from word to word is bits 23, 22 (address bytes of a NAND) and 19, 18 (its pages): without a meaning for eMMC.
+Port 3 is where both kernels' board files put the storage chip. This Kindle's real settings (53FD0004) were never read; the emulation has a made-up value there.
+Job C's test words: 06600168, 06A00168, 06E00168, 06640168. 00000000 is what clear leaves.
+Stage C has a ninth, kept: 06E40168. It differs from the others in the same bits only.
+test/gate-words.py looks at every 32 bit number in every file of gate/ and test/; gate.py looks at every write in every emulated start; gate-jobs.sh at every word the jobs
+wrote; gate-module.c runs kos_gate.c's own code. Nobody has ever tried what a word with one of the bits does here, and nobody should.
+
+
+WHAT THE GATE DOES AT A START
+1. u-boot has read all 14 MB to 70800000, checked the header and data sum of the gate, copied it to 72000000, jumped to it. (Job A: the real one asks for 14680064 bytes, all of the slot.)
+2. Mark once: ours. Trying: writes failed, Amazon's. Failed: Amazon's. Else the word decides.
+3. The chosen kernel is copied to 70008000 and its CRC32 is counted THERE, over all of it. Amazon's sum and size are built into the gate, ours come from its
+   header (size limited to what fits). Wrong: the other kernel. So Amazon's kernel is checked as well as u-boot did it before.
+4. Before ours: writes trying, waits until the register shows it (no: Amazon's kernel), then arms the watchdog with 90 s: B573, then B577 to 53F98000.
+   Bit 3 of it (WDT) stays 0. With it a time-out would also pull the pin WDOG_B, until a power-on reset and no other (manual p. 3413, 3414, 3418), and the power chip takes that pin as
+   OFF as long as WDIRESET is 0, which it is after each power-on (MC13892 data sheet, "Silent system restart with WDI event" and the table of register 15). The kernel
+   connects the pin in its board file and sets WDIRESET when the power chip's driver starts (mx50_yoshi_pmic_mc13892.c:532). A hang before that would end switched off.
+   Without the bit the chip resets itself all the same ("no effect on wdog_rst", p. 3419).
+   Later both kernels' watchdog driver sets bit 3 (mxc_wdt.c mxc_wdt_config, WCR_WRE_BIT; our patch 0004 does not touch that). It starts after the power chip's
+   driver (module_init after subsys_initcall_sync), so from then on a time-out pulls the pin and means: restart through the power chip.
+5. Jumps with u-boot's registers. Amazon's kernel gets no watchdog and nothing else that is new.
+6. Both damaged: arms the watchdog and lets the processor rest. The chip restarts after 90 s and everything is read from the storage again, which helps
+   if the read was bad. The mark is left at damaged. It is not a hang and stays cool, but nobody can log in.
+If Amazon's kernel is damaged and ours is whole, ours starts whatever the mark says, always under the watchdog.
+It costs half a second to a second at each start (estimate).
+
+What it relies on, checked line by line against u-boot's source and in the emulation: no stack (none is used, returns are in lr); interrupts off; caches and
+translation off, caches empty (cpu.c cleanup_before_linux), so its copies go straight to memory; it switches on only the instruction cache, empties it
+and switches it off again; 70008000 to 70800000 is free, the copy never meets its source; the clocks of the clock chip and the watchdog are on (u-boot
+opens all gates); r0, r1, r2 are never used; it touches LPGR, the watchdog and, at rest, CLPCR, nothing else (tested). Compared with a plain start of the same
+kernel: r0 to r2, processor state, control registers, tag list and every byte of the kernel are the same.
+
+
+STATES. "no login": the kernel runs and nobody logs in. "back": the chip or our limits restart it, the gate writes failed, Amazon's kernel. OFF: see below the table
+                     next start   hang, crash or no login of ours      mark lost            register does not hold    dark, off or stuck without a way on?
+no gate              Amazon's     -                                    -                    -                         no, as today
+prepared             Amazon's     -                                    -                    -                         no, as today
+gate, no mark        Amazon's     -                                    Amazon's             Amazon's                  no
+gate, once           ours         back. A CRASH in one short window    Amazon's             never ours, Amazon's      no, if the trial rules are kept, but for that window: OFF
+                                  early in our start: OFF                                                             until the button. Else OFF is possible
+gate, trying/failed  Amazon's     -                                    Amazon's             Amazon's                  no
+default ours, trying Amazon's     (that is what trying means)          ours, tried again    never ours, Amazon's      no. The battery run empty after a failed start does this
+default ours,        ours         back, until a person clears it       ours, as it should   never ours, Amazon's      LOST AT EVERY RESTART and ours hangs: a restart every
+  confirmed (clear)               OFF, if the start came by wdog_rst                                                  90 s to 4 min for ever. Job C --with-timeout rules it out
+default ours,        ours         back: Amazon's kernel, which has     ours again           Amazon's: STUCK           STUCK, no login, at every start. This gate must not be
+  stage C                         no system any more: STUCK                                                           used in stage C, see STAGE C
+ours damaged         Amazon's     -                                    Amazon's             Amazon's                  no
+Amazon's damaged     ours         ours again and again, by the chip    ours                 ours                      yes, two ways: ours hangs as well; or ours is healthy but
+                                                                                                                      stage.sh wants Amazon's: a restart for ever, no login
+both damaged         none         restart every 90 s                   the same             the same                  YES, no login. Needs two faults at once
+first sector torn    none         -                                    -                    -                         YES, DARK: u-boot's prompt, for ever
+switch torn: the     OURS, un-    ours again, as "Amazon's damaged"    ours                 ours                      it runs, under the watchdog; restore-kernel.sh repairs it.
+  sector whole, the  asked                                                                                            Needs a chip that loses the bytes beside the written ones
+  7 behind it gone
+remove torn the      none         -                                    -                    -                         YES, DARK. Needs the same
+  same way
+bootloader reads     up to 4849664 bytes: none, both sums wrong. More, but not all of ours: Amazon's, mark damaged    the first: YES, no login. Ruled out, job A
+  less than 14 MB
+a word with one of   by the ROM, not known, possibly DARK at every start                                              YES. The module, the gate and the tests exclude it
+  the bits 31 to 28
+The gate never sleeps and never switches off. Amazon's system, started by it, sleeps as it always did.
+
+OFF. Switched off needs somebody at the button, which then starts Amazon's kernel (the gate finds trying, writes failed). It is possible in two cases that are left.
+1. A CRASH, not a hang, of our kernel after its board part has joined the watchdog pin to the power chip (customize_machine, an init of step 3) and before the power chip's driver is there
+(pmic_init, step 4s). panic=10 is built in, so after 10 s the kernel orders a restart: arch_reset (arch/arm/mach-mx5/system.c) wants to set the power chip's 5 s alarm, the driver is not there and
+returns an error, nothing is set, then the pin goes low, and with WDIRESET = 0 that means OFF. A hang in the same window is ended by the gate's 90 s and does restart. Small: this kernel, c14b9822,
+passed the window in every start by kexec so far. It cannot be closed by the gate, only by another kernel of ours (THE NEXT KERNEL, done there). Paper, nobody has seen it.
+2. Bit 3 of the watchdog, once set by a running
+kernel, is cleared only by a power-on reset, not by wdog_rst and not by the gate. If ours is started by a wdog_rst out of a running kernel and hangs before it has told
+the power chip, it ends off. An ordered restart goes through the power chip (arch_reset pulls the same pin as OFF and has the clock switch it on again 5 s later,
+mx5/system.c, mx50_yoshime_gpio.c:1777), and that is a power-on reset. So A TRIAL BEGINS WITH AN ORDERED RESTART AND NEVER WITH wdog_rst, which is how gate-slot.sh trial
+does it, and with ours as the default nobody uses wdog_rst either where an ordered restart will do. All of this is paper: two data sheets and the kernel source agree, nobody has seen it.
+
+THE STATES THAT END DARK on a sound Kindle: power lost inside the write of the first sector (switch or remove). Tried at every 64 bytes in both
+directions, 42 different tears: always the prompt, never half a gate that runs.
+How big the window is: "switch" and "remove" write exactly ONE SECTOR OF 512 BYTES, in one request past the cache (kos-sector: O_DIRECT, the kernel sends a single CMD24,
+drivers/mmc/card/block.c; seen as one write of 512 bytes in test/gate-writer.sh). dd would send the 4096 bytes around it, and then the dangerous window is that whole block: with "remove"
+every boundary in it is dark when the bytes behind read 00 or FF. What the storage chip does INSIDE with the sectors beside the written one nobody promises: this kernel
+has no "reliable write" to ask it for. So the two rows "torn the same way" stay possible, only less likely. Only the way back after a failed write falls back to the block of 4096.
+A few milliseconds (not measured on this Kindle), twice in the life of the gate, with cable power, battery 50 % and no restart allowed meanwhile. Everything else, a torn
+word "ours" included, starts a whole kernel.
+Not counted here: the gate does not start behind the real bootloader. Job A is there for that, and "switch" refuses without its yes.
+All ways back from a hang need the chip's own time to work on this Kindle: kexec-boot --chip must have PASSED before the first trial, and "trial" refuses without it.
+That PASS does not cover the early window: --chip runs under a kernel that HAS told the power chip and has bit 3 set. A hang of ours before that, with bit 3 clear, is
+another way through the chip, which nothing has tried on this Kindle.
+
+TRIAL RULES. A trial that nobody logs in to must end in a restart by itself, and the gate then takes Amazon's kernel. Our kernel's parts do that:
+  hang before the watchdog driver: 90 s.   In rescue's first steps: 127 to 260 s; but if it has to repair partition 3 up to 45 minutes (rescue/root/init, b < 27000).
+  Rescue with its login, nobody comes: restart after 10 minutes.
+  Amazon's start-up does not reach the boot switch: the chip, 300 to 430 s after the hand-over.   The boot switch goes to stock: it restarts.
+  swyr runs, no login within 600 s: kos-health restarts it, and swyr does not sleep before that ("on probation" in kosd).
+One command does it all, gate-slot.sh BOX SUM trial, and nothing else writes "once". It refuses without: the gate and our kernel read back whole, "amzn" as the default, cable, battery 50 %,
+300 s, kept awake, job C HOLDS, chip PASSED, swyr switched on, the books drive mounted, kindle-os.img.sha256 away from the drive. Then it takes away what would let a trial sit there:
+  /var/local/kindle-os/trust-boot     with it a start counts as good without a login, and swyr goes on, and sleeps by the owner's settings
+  RESCUE, RESCUE.txt on the drive     hold rescue for ever.   BOOT_STOCK, tries, unheard: from earlier starts
+and makes boot/trial (one bad start counts as three), reads all that back, writes the open record, the mark, reads it, and orders an ordinary restart.
+What it cannot rule out: the cable is pulled later. Rescue then switches off after 30 minutes. The button starts Amazon's kernel, but somebody has to press it.
+trust-boot comes back when the owner's start is confirmed. No sleep setting is changed.
+PASSED: gate-slot.sh - - passed, called under our kernel when the start proved good, writes the record (this gate's sum, this kernel's sum) that default-ours asks for, and
+takes "trying" away. It refuses without a good start (kos-health's "healthy", and the counter of starts cleared, which is a real login or the reader running for 300 s; a trial needs the login).
+
+
+THE WRITER, STEP BY STEP
+All under Amazon's system on Amazon's kernel. On the Mac: slot.py FOLDER; it prints the sum of SUMS. The box goes to the Kindle by "put" (one copy, checked); the sum
+goes to the writer as a word, so a wrong or old box is refused (M3). The results of the jobs go to /var/local/kindle-os/gate on the Kindle, as they are:
+  job-a.txt = the last iram-*.txt     job-b.txt = the last rest-*.txt     job-c.txt = the last mark-*.txt     chip.txt = the words of kexec-boot --chip-result. trials writes itself.
+gate-slot.sh reads their last line, and in job-a.txt the sum of the gate it was made with and the empty register. Each step is one call: gate-slot.sh BOX SUM STEP. The caller starts it with setsid, its words in a file
+on partition 3, END line last, as write-slot.sh does it: a login that goes ends nothing (M1). It ignores HUP, PIPE, TERM and INT itself.
+gate-slot.sh itself looks, for switch, trial and remove: cable, battery 50 %, up for 300 s, the keep-awake job has said its word. After 300 s the boot switch's limit is over (M2);
+the first sector's write sets panic and softlockup_panic to 0 for itself and back afterwards; Amazon's kernel feeds the chip. Only "remove" after code 5 asks for nothing.
+After code 5 and then a good "remove", /proc/sys/kernel/panic and softlockup_panic stay 0 until the next restart: a crash then stays a crash until the chip ends it. Harmless.
+The first prepare reads all 9830400 bytes of the rest and compares them with the sum in job-b.txt. Then it notes that sum in prepare-begun beside it, and a prepare after a cut-off or for a new
+kernel does not ask again, because its own writes are there by then. The note lost and the rest prepared: prepare refuses, and a person has to look what lies there.
+When the first sector does not go in and block 0 still reads as Amazon's, the way back writes nothing. "clear" also takes the open record of a trial away (trial-open).
+It takes the lock /var/run/kos-slot, the one of write-slot.sh, and if its caller has it already it goes on under that. The lock of a writer that died is taken over.
+Codes: 0 done, 3 refused and nothing written, 4 not done but Amazon's kernel starts as before, 5 THE FIRST SECTOR IS NOT GOOD: do not restart, run remove.
+Every write but the first sector's is one dd of whole blocks. Each: sync, caches dropped, read back from the chip against SUMS, three tries.
+
+    step             writes (file, slot byte, blocks)                     then reads back               power lost during it, or right after
+ 0  jobs A, B, C     nothing in the slot                                  -                             as today
+ 1  prepare (B)      choice-amazon.4k  5177344  1                         that block                    Amazon's, as today
+ 2                   copy.4k           4849664  1                         that block                    the same
+ 3                   ours.img          5242880  1329                      all of it                     the same
+ 4  switch (A, B)    gate.4k, its first 512 bytes, only if 1 to 3 and     that block, then blocks 0     during: DARK. After: gate, Amazon's the default
+                     Amazon's 1184 blocks read back right just before     to 1183 = whole-gate
+                     not good after 3 tries: amazon.4k back, code 4 or 5
+ 5  a restart        nothing. Amazon's kernel must come, through the gate. Mark: none
+ 6  trial (C, chip)  nothing. The trial rules, the mark, an ordered restart. Ours comes, or Amazon's with failed ("clear", then again).
+                     Back to Amazon's: any restart after "passed", or before it. Repeat until enough good starts, with real power-offs among them
+ 7  default-ours     choice-ours.4k    5177344  1                         that block                    old or new default, both start whole kernels
+    (C with timeout, a record PASSED of this gate and this kernel). Only if the running swyr calls "passed" by itself, which no program can ask here
+ 8  default-amazon   choice-amazon.4k  5177344  1                         that block                    the same
+ 9  remove           amazon.4k, its first 512 bytes                      block 0,  then blocks 0 to     during: DARK. After: Amazon's, as before the switch
+                                                                          1183 = Amazon's kernel
+    gate-slot.sh - - remove    the same without a box: from the copy in the slot, checked against Amazon's sum before it is written
+A new kernel of ours later: default-amazon, clear nothing, prepare, trial, default-ours. The first block is not written again. The box must be made by the same gate.bin.
+Writing Amazon's whole kernel over it (restore-kernel.sh, rescue's flash-kernel with Amazon's uImage) removes the gate as well, and is no worse than remove: blocks 1 to 1183 get
+the bytes they have. Writing OUR whole uImage from the start of the slot is the old flash: it destroys the gate and Amazon's kernel. Not any more.
+
+
+FOR THE INSTALL SCRIPTS, with a gate in place or a rest prepared
+WHAT CHANGED IN gate-slot.sh AND THE JOBS after REVIEW-B2 (gate.bin did not)
+  F4  passed         takes the lock and waits up to 20 s for another caller. Its record ends in the start's own number, one line for each start however often it is called:
+                       PASSED gate=SUM ours=SUM 2026-12-26 10:00:00 boot=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+                     The second caller gets code 0 and "there is no mark". Count different boot=, not lines: gate-slot.sh - - starts prints "N gate=SUM ours=SUM", under any kernel, without a box.
+      default-ours   itself asks for 3 different starts of this gate and this kernel now. Lines without boot= count for nothing.
+                     While ours is the default every good start leaves such a line too (gate/default-open says for which kernel). Stage C asks for ten of them. So gate/trials must outlive updates: never clean it up.
+      the exact words  two starts are different when the last word of their lines, boot=..., differs. It is /proc/sys/kernel/random/boot_id of the start that called "passed": made anew by the kernel at every start, the same for every
+                     call in one start. A line counts when word 1 is PASSED, words 2 and 3 are gate=SUM and ours=SUM of the box, and the LAST word is boot= with only 0-9, a-f and "-" behind it. A grep for
+                     "^PASSED gate=SUM ours=SUM " still finds them, but counts lines.
+                     default-ours with too few, code 3:   REFUSED: only N different starts of this kernel behind this gate have passed, 3 needed (/var/local/kindle-os/gate/trials)
+                     another writer at work, code 3:      REFUSED: another write is going on (process N)
+                     a result of another Kindle, code 3:  REFUSED: /var/local/kindle-os/gate/job-a.txt is from another Kindle (ID)
+      a call for stage C, with SUM = what slot-c.py said and PROVEN = the uImage's sha256 (Amazon's sh; the END line is the caller's, as in write-slot.sh)
+                     setsid /bin/sh /var/local/kindle-os/gate/box/gate-c-slot.sh /var/local/kindle-os/gate/box SUM to-c PROVEN >LOG 2>&1 </dev/null     its last line: done: to-c
+                     the same with "trial":  last line "done: trial, our kernel starts now, out of place A".   settle: "done: settle, both places hold PROVEN".   whole: "STAGE C: BOTH PLACES HOLD PROVEN".   to-b, with AMAZON1 in the place of PROVEN: "done: to-b"
+  F3  repair         gate-slot.sh - - repair FILE, FILE = stock-kernel.img. For stage.sh and restore-kernel.sh behind a gate, instead of writing from block 0. Under either kernel. It looks twice before it writes, asks for the cable or
+                     50 %, writes blocks 1 to 1183 and the copy of the first sector, never the block with the gate. Cut off anywhere: ours starts. Codes 0 (also "nothing to repair"), 3, 4.
+                     The 3584 bytes right behind the gate's sector it cannot write (code 4 says so): remove from the box is the way for those.
+  F5  KINDLE line    the three jobs write "KINDLE: id=12 digits bootloader=SUM day=YYYY-MM-DD" into their result, in front of the verdict, which stays the last line. id is that of prove-kernel.sh (sha256 of /proc/board_id), bootloader the sum
+                     of the 128 KB from byte 1024 of the storage chip. gate-slot.sh refuses a result with another id. One without the line, as those of 2025-12-25 are, it takes and says "note: ... does not say which Kindle".
+                     Yours to do in gate_results: refuse results without the line once the jobs have run again, the same bootloader= in all three, and an age limit for job C and chip.
+MUST DO
+  install-b.sh       instead of slot_job ... ours: box, the results of the jobs beside it, prepare, switch, an ordinary restart, trial. Codes 3, 4, 5 as in write-slot.sh.
+  write-slot.sh      orders for these steps, with its lock, log and END line. After "trial" there is no END line: the restart ends the program. Its test "Amazon's kernel is in the slot" is
+                     the sum of 1184 blocks: behind the gate it says no, so ask gate-slot.sh state.
+  write-slot.sh ours goes, or refuses when the first block of the slot is a gate (its name at slot byte 32 begins with "swyr gate") or block 1280 of the slot begins with 27051956.
+  stage.sh           "go to stock" under our kernel: compare ALL 1184 blocks before saying "Amazon's is in the slot" (behind a gate with the first sector from the copy at slot byte 4849664,
+                     as gate-slot.sh - - remove does it). Damaged: write stock-kernel.img back, as it does without a gate. The name alone, as today, ends in a restart loop without a login.
+  uninstall-b.sh     clear, default-amazon, remove. default-amazon refuses (code 3) when the first gate is not in the slot, there is nothing to set then. Only if that refuses: restore-kernel.sh with Amazon's kernel, as today, which is whole and right, but leaves mark and rest.
+  kos-health/image   call gate-slot.sh - - passed (from /data/gate, where trial puts it with the module) when the counter of starts is cleared: after a real login, or
+                     after 300 s of the reader running. Until the image does that, no default-ours: every second start would find trying and stay with Amazon's kernel.
+  the results        put them on the Kindle as they are, never write one by hand.
+MUST NEVER DO
+  write our uImage from the start of the slot: it destroys the gate, Amazon's kernel and the second kernel. That is write-slot.sh "ours", and rescue's flash-kernel with OUR uImage.
+    flash-kernel with Amazon's uImage is right, the gate is then gone. restore-kernel.sh likewise: Amazon's only.
+  run install-b.sh as it is today once "prepare" was done: it passes its tests and does the old flash.
+  clear "trying" in stage.sh, in rescue, in init, or because a login merely answers (trust-boot).
+  clear "failed" by a program: that is for a person who has looked why.
+  start ours by wdog_rst; write to /proc/kos-gate for anything but reading.
+  stage C (Amazon's system gone from partition 1) with this gate: it needs the other one, see STAGE C.
+  STAGE C: gate-c-slot.sh does the slot, both ways, with the box of slot-c.py. What install-c.sh hands over and calls, each step with setsid and its words in a file, as for gate-slot.sh:
+    on the Mac       slot-c.py FOLDER THE-uImage says the sum SUM of the box, 10.3 MB, all of it goes to partition 3 (14 MB free). PROVEN = the sha256 of the uImage out of the record of its proof (device-backup/kernel-proof.txt), read
+                     there and nowhere else. The program compares it with the box, with place A and with place B
+    before           stage B confirmed, ours has been the default, gate-slot.sh - - starts says 10 or more for this gate and this kernel. Then gate-slot.sh default-amazon and an ordinary restart into Amazon's system, kept awake, cable
+    Amazon's system  gate-c-slot.sh BOX SUM to-c PROVEN, then gate-c-slot.sh BOX SUM trial PROVEN, which restarts. No END line after it
+    swyr, ours       after a real login: gate-slot.sh - - passed, as in stage B (kos-health calls it too, that is enough). It sees the gate and hands over to gate-c-slot.sh, which trial has put beside it
+                     then, in the SAME start: gate-c-slot.sh - - settle PROVEN. Keep the Kindle awake for it. If the start is lost before that and Amazon's system comes: trial again. If ours comes: login, passed, settle
+    rescue           gate-c-slot.sh - - whole PROVEN right before the first byte of partition 1. Code 0 = gate C, the word "aaaa" and that very kernel in both places. Anything else: do not write
+    the way back     Amazon's partition 1 first (install-c.sh --restore, WITHOUT its restart), take system-is-swyr away, then in the same rescue gate-c-slot.sh BOX SUM to-b AMAZON1, then restart. Cut off: run it again, in rescue or in
+                     Amazon's system, whichever starts. The box has to be on the Kindle before partition 1 is written, /tmp of rescue will do
+    AMAZON1          the sha256 of the saved partition 1 of Amazon's system, all 367001600 bytes, from the record beside the backup on the Mac. to-b reads all of partition 1 and compares, some tens of seconds before its first write,
+                     and refuses without the word, with another sum, or when partition 3 is not mounted at /p3. In Amazon's system, after a cut, it does not ask: that system runs, and running it has changed the partition
+    codes            0, 3, 4, 5 as in gate-slot.sh. 5 can only come from to-c and to-b, or from any call after such a 5 in the same start. It means: no restart by the caller, no lock left behind, the Kindle kept awake, and the SAME
+                     call again, as often as it takes. That goes on with the writes alone, also without the cable (/var/run/kos-gate-bad says so). In rescue to-b itself writes /run/hold before its first write, so that rescue
+                     neither restarts nor switches off, and takes it away when the first sector reads back
+    where the copies lie   to-c puts gate-c-slot.sh, gate-slot.sh and both modules on partition 3 (gate/) before the gate of stage C goes in; trial looks again. "passed", settle and "whole" use those and need no box.
+                     to-c, trial and to-b need the whole box, 10 MB. In rescue it lies in /tmp, that is in memory: after a cut it has to be brought again, to whichever system starts
+    before settle    every second ordinary restart of Amazon's system is a start of ours out of place A, also without a trial. "passed" records it like a trial, so settle may follow it. A start by kexec it refuses (code 3, the mark
+                     stays): with Amazon's as the default the gate leaves "failed" when it starts ours, never "trying"
+    THE ORDER OF SLOT AND PARTITION 1, which the writer cannot enforce (REVIEW-GATE6)
+      1  stage.sh, restore-kernel.sh, uninstall-b.sh and write-slot.sh "amazon" read the name at slot byte 32. "swyr gate C": they write NOTHING into the slot. The only way back is to-b. "swyr gate" alone fits both gates
+      2  never cleaned up: gate/trials, gate/gate-c-slot.sh, gate/gate-slot.sh, gate/kos_gate-ours.ko, gate/kos_gate-amazon.ko, gate/default-open. "passed" needs them at every start. uninstall-b.sh:45-46 takes several of them away
+      3  forward: "whole PROVEN" with code 0 before the first byte of partition 1, in install-c.sh and once more in rescue. Then the flag system-is-swyr.
+         back: install-c.sh --restore, partition 1 read back whole, THEN the flag away, THEN to-b, and no restart in between. Today the flag goes first, and leave-rescue at the end of write_root restarts before to-b
+      4  stage.sh, stock() (:117-135): with gate C it writes nothing. "swyr gate" at :117 fits gate C too, so today it takes our kernel in place A for a damaged one of Amazon's and calls restore-kernel.sh, which writes over the gate.
+         After settle there is no Amazon's kernel in the slot, and a restart does not bring one: decide what stock() does then (rescue) before settle is ever called. Tries used up, BOOT_STOCK and a drive to repair lead there
+      5  install-d.sh asks "whole" too, and refuses between to-c and settle
+      6  write-slot.sh:59 hands on three words: "repair FILE", "settle PROVEN", "to-c PROVEN" and "to-b AMAZON1" have a fourth. And it tells code 5 from 3 and 4, as said under codes
+    stage.sh         MUST know this gate before to-c is called: between to-c and settle Amazon's kernel lies in place B (slot byte 7340032, 1184 blocks), and the start of the slot is not Amazon's any more. "Go to stock" there = compare
+                     place B, restart. Its repair from block 0, and gate-slot.sh - - repair, are both wrong here: the first destroys the gate, the second refuses
+    d_right_slot, install-d.sh    ask "whole" instead of judging the first bytes
+  and as checks in the program, not as sentences:
+    before the first byte of partition 1 is written, place B is read back from the storage and equals a proven kernel of ours, rescue 7 or later, and place A holds a whole one too, and the word is "aaaa".
+    Amazon's kernel in either place without Amazon's system: it feeds the watchdog and starts nothing, a hand is needed.
+    Rescue 4 (c14b9822), 5 (b9eed0fa) and 6 (40eb3371) go into neither place.
+STAGE B WITH THE NEXT KERNEL, "rescue 7", instead of rescue 4. Nothing outside kernel/ is changed yet; the image and the install scripts switch together, in one go
+  the kernel         kindle-build/kernel/out-next/uImage, sha256 5e8d1a1a90b610dacde865f004ef7602b7f180676d8fbc103c4f51db72e7d73e
+                     5466208 bytes, 1335 blocks of 4096, 5468160 bytes padded (rescue 4: 5441632 bytes, 1329 blocks, 5443584). Its modules: out-next/modules, beside it SHA256SUMS that names it, all 8 modules and 5 files more. The build writes it last, check.sh compares it.
+                     Same version 2.6.31-rt11-kos and the same 8 modules byte for byte, so modules of the old image would fit, but the image names the sum and has to be built again.
+                     Before it is taken: a review, then the whole proof on the Kindle from the start, both halves. The records of c14b9822 do not count for it.
+  the box            gate/slot.py FOLDER THAT-uImage (without the second word it takes kernel/out/uImage, which is rescue 4). ours.img in the box is then 5468160 bytes, 1335 blocks. gate-slot.sh takes
+                     the size out of the box, gate.bin stays the reviewed one, ours still goes to slot byte 5242880 and ends at 10711040 of 14680064. Not the box of rescue 4 any more, prepare compares the sums.
+  where the sum or the path is named, to be changed together:
+    install/lib.sh           KERNEL_RIGHT=, and the check that SHA256SUMS beside the uImage names it
+    install/install-b.sh     defaults KERNEL= and MODULES= (kernel/out/uImage, kernel/out/modules)
+    install/install-d.sh     the default KERNEL=
+    install/prove-kernel.sh  the default KERNEL=. KEXEC= / --kexec: only if kexec-boot.next is wanted, from a folder of its own under the name kexec-boot; then the record "chip" has to be made again
+    install/check.sh         kernel/rescue/root/init (now kernel/next/root/init), kernel/out/uImage, the first line of kernel/STATUS.txt, and its cases with the sum
+    install/check-amazon.sh  the uImage and modules of kernel/out
+    install/STATUS.txt, STATUS.txt, PATHS.txt    the text, PATHS.txt also "modules from kernel/out/modules"
+    the image                /etc/kos-release, line KERNEL=<sum>, written by the build of the image, and the image's own check of it (item 17). So: a new image, a new sum of the image, a new copy on the books drive
+  what is different for the scripts
+    the note about crashes   lies in partition 4, bytes 4096 to 5631, in the gap between its small partition table and the books volume (which begins at 8192), not in kindle-os/looking (rescue 5). So the
+                             proof has no "looking" to clean up. Nobody writes there but rescue itself: no raw dd from any system (REVIEW-GATE4 N3). It is cleared in rescue, by "start-note clear", and only before a new run.
+                             After every return the proof reads the 1536 bytes: not all zero = FAIL of that stage, and what stands there names what the kernel died at.
+    THE FIVE READS (REVIEW-GATE4) were made on the Kindle on 2026-12-26, all as wanted. rescue 7 asks for the same things itself at every start, and for one more that the five do not show: bytes 0 to 445 of
+                             partition 4 may not look like a boot sector (no eb xx 90 or e9 at 0, no FAT at 54 or 82, no 512, 1024, 2048 or 4096 at 11). It reads, and writes nothing:
+                               dd if=/dev/mmcblk0p4 bs=512 count=1 2>/dev/null | od -An -v -tx1 -N96        zeros are right
+    kindle-os/start-note-off there, with the reason in one line, when the last start found no place for its note. /data/start-note-off in swyr. The proof: FAIL when it exists. kos-health may show it. Rescue removes it itself.
+    kindle-os/kernel-starts  new, on partition 3: how many good starts in a row this kernel had. Never write it, never copy it from elsewhere. Whoever takes "tries" away without a good start (an installer, a clean-up)
+                             puts "left" for "started" in it, as leave-rescue does, or removes it. If that is forgotten nothing is counted wrongly any more: see 9 in the next section.
+    kos-health               its line in log/boot.log, "... s after power on: ..., counter cleared", is now read by rescue. Its form must stay (cleared() in kos-health, as of 19adbaf)
+
+
+THE NEXT KERNEL, "rescue 7". Built 2026-12-26 to kindle-build/kernel/out-next, NOT proven on the Kindle yet. sha256 5e8d1a1a90b610dacde865f004ef7602b7f180676d8fbc103c4f51db72e7d73e
+It takes the place of rescue 5 (b9eed0fa, REVIEW-GATE3) and rescue 6 (40eb3371, REVIEW-GATE4), neither ever proven or flashed, and is the first kernel of ours that gets flashed: rescue 4 (c14b9822) and kexec-boot stay what is used until the switch, but rescue 4 is not flashed.
+Its sources are those of rescue 4 and what lies in kernel/next on top (build.sh next). Its name in the image is "swyr rescue 7 2.6.31-rt11-kos", its version text "#7". Same options, same 8 modules, byte for byte.
+Each point has a test that rescue 4 fails and rescue 7 passes: KOS_OUT=out-next check.sh, parts 13, 15 and 17. Points 4 to 8 fail on rescue 5 too, 4 (N2, N4) and 9 on rescue 6.
+1. The crash that ended OFF (section OFF, case 1). arch_reset now asks the power chip for the bit it has just written. No answer, so no alarm: it does not pull the pin, it gives the chip's watchdog 3 s, bit 3
+   clear, and waits (next/patches/0005). test/early-crash.py runs panic() out of both uImages: rescue 4 pulls the pin with nothing set, rescue 7 ends by the chip after 10 + 3 s. With the driver there
+   both do the same as ever. Only the Kindle can show that its watchdog restarts it that early in a start, with bit 3 clear: the same thing the gate's 90 s rest on (still untried, see VERDICTS C).
+   A crash before the kernel has read its command line has panic=0 and stands still: the gate's 90 s end it, as a hang.
+2. rescue looks for RESCUE before it mounts partition 1. flash-root writes the first block LAST and until then one that cannot be mounted, so half a system never starts, and rescue still knows that it was ours.
+   An image that is cut short is not called good. A system of ours without kos-health is counted like any other. The button and the clock do not restart while flash-root writes (an hour at most).
+   With a file RESCUE partition 1 is not touched, so keys that lie ONLY in its /data/ssh do not log in then. The two built-in keys and those on partition 3 do. The same when a crash made it stay (4). They are not
+   taken in, because that means mounting the partition which may be the reason for the file. Its log says so. So a new key belongs in kindle-os/ssh/authorized_keys on partition 3.
+3. kexec/kexec-boot.next: kexec-boot with one "sleep 5" more, so that a "gave up" that comes seconds after the kernel's word is not missed (REVIEW-PROOF5, S1).
+4. A crash or a hang while anything is looked at is counted BEFORE any file system is mounted (M2). The count lies in none: bytes 4096 to 5631 of partition 4, in the empty gap between its small table and the books volume
+   (sbin/start-note). Before partition 3, the books drive, partition 1 and the reading of the copy, rescue writes what comes next and the number of starts in a row that did not get past this; after all of them it takes the note away. At
+   three, what was noted last is not touched any more and rescue stays with its login: partition 3 at fault: nothing is mounted at all. The books drive: partition 3 only. Partition 1: it is written again from the copy
+   if that can be done. Without a login it tries one start after 10 minutes, and stays again after one more crash. A computer that writes the whole of partition 4 anew takes the note away, which costs three starts more.
+   NOTHING OF OURS IS EVER WRITTEN INTO A VOLUME THAT HOLDS OR COULD HOLD BOOKS (N2). The note is written only when all of this holds, looked at again before every write: the first sector ends in 55 aa and does not look like a
+   boot sector in any of four ways; it has exactly one entry, of type 0b or 0c, with a length, that begins at sector 16 or later; a FAT volume does begin there; sectors 1 to 7 and 11 to 15 are zero; and each of the three
+   sectors of the note is zero or a whole note of ours. A partition 4 without a table, GPT, exFAT, HFS, two entries: not a byte.
+   A note cut off while it was written (N4): one sector, and only one, that begins with "swyr", with nothing behind its first 64 bytes, between two that are zero or whole notes. get and put refuse with code 3, clear takes it
+   away, rescue does that by itself and says so. The count of that moment is lost, which costs a start more. Anything else that is not ours stays as it is and is never written.
+   WITHOUT A PLACE FOR THE NOTE there is no limit on crashes, so there is a login instead: rescue opens the login and waits 2 minutes before it touches partition 3, the books drive or partition 1, at every such start. Whoever is
+   in keeps it open. So a fault that crashes every start is a restart every few minutes, each with 2 minutes of login, and no state without one. A healthy Kindle whose books drive somebody formatted without a table starts 2
+   minutes later each time, and could not open that drive anyway. The reason stands in the kernel's log and in kindle-os/start-note-off on partition 3.
+   With the fault in partition 3 the file RESCUE is not seen, it stays all the same.
+5. The screen's driver the same way: three starts of it that crashed, and rescue leaves the screen as it is. Before, a fault there would have taken the login away for ever.
+6. Without partition 3 "tries" cannot be counted, so a system that hung at every start had no end (RESCUE.txt had it as a known gap). Now every fourth start stays in rescue, once, for 10 minutes. The time without
+   the cable is noted in the gap too, so the battery limit of 30 minutes still holds.
+7. flash-kernel with the gate of stage C writes place A only, and place B by --last-resort only, see THE PLACES ARE NOT EQUAL. It refuses to put any kernel of ours older than rescue 7 behind it. It clears the mark after a good
+   write, for that kos_gate-ours.ko is in the ramdisk. With the first gate in the slot it refuses all but Amazon's kernel.
+8. leave-rescue and the button do not wait for a flash-root that was killed (S2): they look whether it lives, and an hour is the limit in both.
+9. kernel-starts counts a start as good only when kos-health called it good (N5). Before, a "tries" that was gone was enough, whoever had taken it away. Now rescue writes "rescue: this start is counted" into log/boot.log, and at
+   the next start it wants kos-health's ", counter cleared" behind that line, and "started", not "left", in kernel-starts. kos-health of 19adbaf fits as it is: a clean stop that nobody had logged in to says "cleared" and puts
+   "left", so it does not count.
+
+
+STAGE C: TWO KERNELS OF OURS, gate-c.S
+The trouble with the first gate: "failed" leads to Amazon's kernel, and in stage C that has no system to start.
+Chosen: two kernels of ours, places A and B, and a word that says which one is the default. Not "ours again, with rescue told to stay": that needs a kernel that gets as far as rescue, and a new kernel that hangs before it
+would hang for ever. With two, a bad update always has a proven kernel behind it.
+THE PLACES ARE NOT EQUAL (REVIEW-GATE3, M1). Place B is the last resort, place A is for the new kernel, the word stays "aaaa".
+  place A   every update, by flash-kernel FILE, whatever runs and whatever the mark says. That is always safe: a kernel that runs is in memory, and a half written place is found by its sum. The mark is cleared after a good
+            write: it spoke about the kernel that was there before. So the next start tries the new one, and if nobody calls that start good, place B is next, as often as needed. One bad update costs one hang.
+            It refuses when place B holds no whole kernel of ours, rescue 7 or later: then nothing would stand behind the new one. "flash-kernel FILE alone" is for a person who has to.
+  place B   never gets a file. flash-kernel --last-resort SUM copies the kernel of place A there, when all of this holds:
+              it is whole, and its sha256 is SUM. The person takes SUM from the record of the proof on the Mac (device-backup/kernel-proof.txt)
+              this Kindle's own evidence: kindle-os/kernel-starts on partition 3 says that a kernel with this very version text (uname -v, with the build's number and second) started well 10 times one after the other.
+                Rescue counts that at each start: the one before was good when the system took "tries" away, which kos-health does after a real login or 300 s of the reader, and said so in its log (9 above). Another kernel in between, or three
+                starts that were not good, take it back to 0. leave-rescue takes "tries" away too, and marks that it is no evidence.
+            While B is written, place A is a whole, proven kernel. So at every moment of every update one of the two is proven, and "both hang" needs a proven kernel to fail.
+            What the count cannot know: whether a start came from the slot or by kexec. That is why the sum is asked for as well.
+14 MB hold it: 2 x 5466208 of 14680064, and all of the slot is read (job A).
+
+  slot byte   length    what
+  0           512       the gate, header "swyr gate C 2.6.31-rt11-kos", 440 bytes of 448
+  4096        7270400   place A, a whole uImage, checked by its own header and sum
+  7274496     4         the word: "bbbb" = place B is the default. Anything else, a torn word too = place A. We write "aaaa"
+  7340032     7340032   place B, a whole uImage
+
+THE RULE. A start that nobody called good is followed by the other place, always, in both directions. So no kernel that hangs is started twice in a row while the other one is whole.
+Every kernel gets the watchdog, 90 s, the older one too. The mark is written, and read back, before the kernel gets the processor.
+"Called good" is what "passed" does: in stage C trying -> none, failed -> kept. Marks: once, trying, failed as in the first gate, but failed means here "the other one was started". kept 06E40168: the other
+one was started and is good, stay with it. "damaged" is not used: a damaged place is found by its sum at each start, and the other one is taken.
+
+STATES, from starts in the emulation of the bootloader READ FROM THE KINDLE (iram-second.1), with rescue 7 in both places, one of them with a byte changed to tell them apart. test/gate-c.py makes this table and compares it with this text
+     mark before    next start   mark after   nobody calls it good   mark lost    register does      default      other        both
+                                             the start after it     meanwhile    not hold           damaged      damaged      damaged
+     none           default      trying       other                  default      other              other        default      NONE, rests
+     once           other        failed       default                default      default            other        default      NONE, rests
+     trying         other        failed       default                default      other              other        default      NONE, rests
+     failed         default      trying       other                  default      default            other        default      NONE, rests
+     kept           other        failed       default                default      other              other        default      NONE, rests
+     unknown        default      trying       other                  default      other              other        default      NONE, rests
+
+  "register does not hold": the mark cannot be written. Then a first start (none, once) goes to the other place, and a wish that comes from an earlier start stands.
+What that means for a life, over all marks, both words, and the mark lost at any one start (test/gate-c.py):
+  one of the two hangs, the other is called good    one hang of 90 s to 4 min, then the good one for ever. A mark lost costs one hang more
+  one hangs, nobody ever calls the other good       every second start has a login
+  both are good                                     the default stays. Or the other one, when it was asked for or the default was restarted before it was called good; until "clear"
+THE STATES WITHOUT A WAY ON. All need two faults at once:
+  both kernels hang                                 needs the proven one in B to fail. A, B, A, B, for ever, 90 s to 4 min each. No login. What is left is the chip's own USB start. THE WORST STATE of this gate
+  both places damaged                               the processor rests, a restart every 90 s, each with a new read of the storage
+  the register does not hold and the other hangs, or the mark is lost at every restart and the default hangs     that one for ever. Job C ruled the register out: it holds
+  the gate's own sector torn                        the bootloader's prompt, DARK. Only when a gate is written: once, from B to C
+No state of it ends OFF, and none waits for the button. Rescue still switches off after 30 minutes without cable power and without a login, as in stage B: that protects the battery.
+A system on partition 1 that does not start is no matter for the gate: each of the two kernels carries rescue with its login.
+
+FROM STAGE B TO STAGE C, tried with power lost in every step. Amazon's system is whole until all of it is done, and the first gate's word is "amzn":
+  gate-c-slot.sh does it (to-c 1 to 4, trial and passed 5, settle the rest of 5 and 6), test/gate-c-writer.sh cuts it off after every write and in the middle of them.
+  0  before all: rescue 7 (or a later one) proven on the Kindle, and 10 different good starts of it behind the first gate, in gate/trials, where "passed" writes them. NOT kindle-os/kernel-starts: rescue counts there only when
+     swyr is on partition 1, so in stage B it stays empty for ever (REVIEW-GATE4, N1). Rescue 4 (c14b9822) and rescue 5 (b9eed0fa) stand in neither place, nor does 6 (40eb3371), ever: rescue 4's early crash
+     ends OFF and its flash-kernel writes over the gate, rescue 5 can restart for ever over a damaged books drive and writes over place B (M2, M3). slot-c.py and flash-kernel refuse them
+  1  Amazon's kernel whole into place B (over the first gate's kernel of ours). The first gate starts Amazon's as before
+  2  the word "bbbb". The first gate does not look there
+  3  gate-c, ONE SECTOR of 512 bytes. Before: Amazon's by the first gate. After: Amazon's by the new one, from place B. Torn inside the sector: DARK, as in every switch
+  4  the proven rescue 7 into place A, by to-c and not by flash-kernel, which refuses while place B holds Amazon's. Half of it there: Amazon's
+  5  "once", a start of A, its login, "passed", which makes the mark kept. Then, in this order: clear the mark, then turn the word to "aaaa", both before the next restart, both read back. Power lost between the two: Amazon's
+     starts once more, whole, with its login. The word first would leave "kept" standing, and that means the other place: Amazon's at the next start (S1)
+  6  the same rescue 7 into place B, over Amazon's: settle copies place A, checked against the sum in the proof record, in the same start as 5. Not flash-kernel --last-resort: that one is for later updates, when rescue does count. The first kernel in both places is the same one. Read back. From here on every mark starts a kernel of ours
+  7  only now partition 1, by install-c.sh, which reads place B back itself before it writes the first byte (FOR THE INSTALL SCRIPTS)
+  So there is no moment in which a half written kernel is what the gate falls back to, and "both" is no word any more: the layout belongs to the gate.
+FROM STAGE C BACK TO STAGE B, tried with power lost in every step. Only while Amazon's system is whole on partition 1: put it back first, under stage C, and do not restart before step 2 is done
+  0  gate-c-slot.sh to-b AMAZON1 reads all of partition 1 and compares it with the saved one. Not that, or partition 3 not mounted: refused, nothing written
+  1  Amazon's kernel whole into place B. Half of it there: ours from A
+  2  clear the mark, then the word "bbbb". From here on Amazon's is the default
+  3  the slot of the first gate from byte 512 on, over place A: Amazon's kernel, the copy of its first block, and the word "amzn". It ends below the word of stage C. Half of it there: Amazon's from B
+  4  the first gate, ONE SECTOR. Torn inside it: DARK. Does it not go in, and the old one neither (code 5), the same call goes on in the same start. After it the first gate starts Amazon's. The second kernel's place of the first gate is empty or old then: "prepare" again before any trial
+  While Amazon's is the default (3 to 5 of the way there) nobody calls its starts good, so every second start is A's. Do 3 to 5 in one go. That Amazon's kernel starts with the gate's watchdog running is new (its driver takes it
+  over and feeds it, by the source): only the Kindle can show it.
+WHAT THE SECOND REVIEW ASKED (REVIEW-GATE2, 5)
+  the middle moment              gone, see above
+  OLD that hangs early           is not started again and again any more: the other one gets its turn after each. Both hanging stays the worst state, and now needs the proven kernel in place B to fail
+  who writes the fallback        never the kernel under trial over the one it falls back to: updates write place A only, place B needs its own command and proof (rescue 7's flash-kernel does it so)
+  a missed "passed"              costs nothing but the turn: the other kernel comes next, and after it this one again
+  unknown and torn words         mean place A, which is whole whenever the word is written
+  drivers on partition 1         rescue 4 and 7 have the same 8 modules, byte for byte. A kernel with others must have its own version text, and the image must hold the modules of both, also the copy on the books drive
+                                 that rescue writes back
+STILL MISSING for stage C, none of it in this folder but the last: install-c.sh, install-d.sh and stage.sh as FOR THE INSTALL SCRIPTS says, rescue 7's own proof on the Kindle,
+and the second review of gate-c-slot.sh. gate-c.S is reviewed: SOUND (REVIEW-GATE3).
+gate-c-slot.sh: REVIEW-GATE6 found it NOT SOUND for M1 and M2. Both are mended, and S1 to S6 taken in (test/gate-c-writer.sh has a case for each). Not before a second review has read the mended one is it called on a Kindle.
+
+
+VERDICTS FROM THE KINDLE, 2026-12-25, the jobs as of commit 572e0e3, each run once, their files as they wrote them. These are the results for the steps of gate-slot.sh
+A  swyr on Amazon's kernel, iram-second.txt (job-a.txt)
+     REGISTER: 00000000 none, free, as the gate needs it
+     BOOTLOADER: IT TAKES THE GATE AND BOTH KERNELS, 56723 of 62828 bytes differ from the published source
+   The real bootloader is an older build than the published source, "U-Boot 2009.08-lab126 (Jan 08 2013 - 21:47:48)"; most bytes differ because everything lies elsewhere. Its eMMC part has another
+   source. In the emulation it does what the published one does in all cases: both kernels, damaged ones, the gate with every mark, and it asks for all 14680064 bytes of the slot.
+   As always there: the eMMC's answers, the memory setup and the time are made up, and its eMMC functions are answered for, not run.
+B  the same start, rest-second.txt (job-b.txt)
+     REST: UNUSED, every byte is 00, in this read and 1 earlier ones
+   Two reads, two starts, many restarts and starts of our kernel by kexec between them.
+C  Amazon's system, mark-second.txt (job-c.txt), with --with-timeout, after the PASS of kexec-boot --chip
+     MARK: HOLDS over: ordered chip timeout
+   Amazon's kernel called the restarts user_reboot, hard, hard. The time-out restarted it within about 15 s of the order, so it was the chip's time and not the job's net. At the end the register read
+   00000000. This time-out came late in the kernel's life, with bit 3 set. The early one, bit 3 clear, is still untried. An empty battery is not tried either.
+Before this, on another start: a first read of A and B with the same content. That job A said NOT USABLE because its checker did not find four functions; the checker was improved and judged by
+the second review. iram-first.txt is that first answer, iram-first-checked.txt was put together on the Mac and is not to be used as job-a.txt.
+
+THE DEVICE JOBS (jobs/). All three were run. Cable in. None sleeps, switches off, changes a sensor, a setting or the slot. Results in kindle-build/device-backup/gate
+A  iram.sh    under a minute. Amazon's system or swyr of stage A. Sends one program to memory, reads the chip's memory twice, removes it. NEW since the review that judged it: then it loads
+              kos_gate-amazon.ko, reads the mark's register once, writes nothing into it, unloads it ("REGISTER: ..."). Not 00000000: somebody uses it, and switch refuses.
+              Then on the Mac: version, comparison with the published source, and the emulation with that very code: both kernels, damaged ones, the gate. It finds its functions
+              also in another build or an older source (tried, and with the real one). The last line carries the number of bytes that differ from the published source.
+              No restart, so no net; if a read hung the kernel, the chip would be the way out.
+B  rest.sh    about a minute, the same systems. Reads slot bytes 4849664 to 14680063 twice. First compares with all earlier reads: any change is IN USE. "UNUSED": all one value, or old data
+              that is the same over 3 starts. One read of all FF shows that nothing was stored so far. The kept file is the way back.
+C  mark.sh    About 17 minutes. Amazon's system only, kept awake, up for 300 s, battery 50 %. An ordered restart and one by
+              the chip's reset, 300 s of rest after each. The net (ordered restart after 240 s, the chip 20 s later, both proven here) is armed before the module is first loaded. If the register is
+              not empty nothing is written. BOOT_STOCK is on the drive meanwhile and goes again if it was not there, but only when the net is certainly gone.
+              If the job dies in between, the Kindle is in Amazon's system, kept awake, BOOT_STOCK is still on the drive, and a test word may be left in the register: harmless, the gate takes it for none.
+              --with-timeout: 8 minutes more. Nobody feeds the chip and its time ends it, as in a hang (late, bit 3 set). Its result is a condition of default-ours.
+              --with-crash: 8 minutes more. A crash ends in the same function as an ordered restart (arch/arm/mach-mx5/system.c), so it adds little.
+              Both are refused by the program unless the last line about "chip" in device-backup/kernel-proof.txt is a PASS. Since 2026-12-25 it is.
+The word in LPGR over an empty battery is lost by design: then the default counts. With ours the default after a start that failed this means: ours once more, under the watchdog, then Amazon's again.

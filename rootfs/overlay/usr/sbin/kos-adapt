@@ -1,0 +1,17 @@
+#!/bin/sh
+# kos-adapt DIR      fit a stock KOReader folder to this system. Used when the image is built.
+D="$1"
+[ -f "$D/reader.lua" ] || { echo "kos-adapt: $D is not KOReader"; exit 1; }
+# Our own patch 2-kos.lua is a user patch: a KOReader that no longer reads those cannot be used.
+grep -q 'applyPatches(userpatch.late)' "$D/reader.lua" || { echo "kos-adapt: $D does not load user patches"; exit 1; }
+# Both only talk to Amazon's software. The first is replaced by a file in overlay/common.
+rm -f "$D/common/libopenlipclua.so" "$D/wmctrl"
+for K in /usr/share/kos/koreader /usr/share/kos/koreader-brand; do
+	if [ -d "$K/overlay" ]; then cp -r "$K/overlay/." "$D/" || exit 1; fi
+	for p in "$K"/patches/*.patch; do
+		[ -f "$p" ] || continue
+		patch -d "$D" -p1 -N --dry-run <"$p" >/dev/null || { echo "kos-adapt: $p does not apply"; exit 1; }
+		patch -d "$D" -p1 -N <"$p" || exit 1
+	done
+done
+echo "kos-adapt: $D ready"

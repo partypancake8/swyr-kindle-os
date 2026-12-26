@@ -1,0 +1,4 @@
+#!/bin/sh
+[ "$1" = start ] || exit 0
+[ -e /run/kos/on-device ] || exit 0
+grep -q '^cyttsp ' /proc/modules || modprobe cyttsp

@@ -1,0 +1,3 @@
+#!/bin/sh
+# wpa_cli runs this as: kos-wifi-event wlan0 CONNECTED|DISCONNECTED
+exec "${KOS_ROOT:-}/usr/sbin/kos-wifi" event "$1" "$2" >>"${KOS_ROOT:-}/data/log/wifi.log" 2>&1

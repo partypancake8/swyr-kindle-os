@@ -1,0 +1,13 @@
+#!/bin/sh
+# swyr-screen boot | sleep | shutdown | updating     draw a full screen picture, or its name if there is none
+[ -e /dev/fb0 ] || exit 0
+f=/usr/share/swyr/$1.png
+if [ -s "$f" ] && fbink -q -f -W GC16 -g "file=$f,halign=CENTER,valign=CENTER" >/dev/null 2>&1; then exit 0; fi
+case "$1" in
+boot) t="swyr" ;;
+updating) t="swyr: updating the reader" ;;
+shutdown) t="swyr: off" ;;
+*) t="swyr" ;;
+esac
+fbink -q -c -f -W GC16 -m -M "$t" >/dev/null 2>&1
+exit 0

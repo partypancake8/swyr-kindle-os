@@ -1,0 +1,35 @@
+#!/bin/sh
+# The second, independent login on Amazon's system: port 2224, keys only.
+# Run by cron every 2 minutes (line in /etc/crontab/root), so it needs neither the start-up jobs
+# of the first login (port 2223) nor any Amazon service. Starts the server if it is not there,
+# puts its firewall rules back, and brings the cable network up if the first login's job did not.
+PATH=/usr/local/bin:/bin:/usr/bin:/usr/sbin:/sbin; export PATH
+S=/var/local/kindle-owner-spare
+C=KINDLE_OWNER_SPARE
+up=$(cut -d. -f1 /proc/uptime)
+[ "$up" -ge 120 ] || exit 0		# the swyr boot switch decides first
+# Against sleep. In the background, so that it can never hold up the login below.
+[ ! -x $S/stay-awake ] || $S/stay-awake </dev/null >/dev/null 2>&1 &
+
+if ! iptables -n -L $C >/dev/null 2>&1; then
+	iptables -N $C
+	iptables -A $C -i wlan0 -s 192.0.2.0/24 -j ACCEPT
+	iptables -A $C -i usb0 -s 10.55.0.0/24 -j ACCEPT
+	iptables -A $C -i usb0 -s 192.168.15.0/24 -j ACCEPT
+	iptables -A $C -j DROP
+fi
+iptables -n -L INPUT | grep -q "^$C " || iptables -I INPUT 1 -p tcp --dport 2224 -j $C
+
+if [ ! -d /sys/class/net/usb0 ] && [ "$up" -ge 240 ]; then
+	# Does nothing while a computer has the drive. In the background: cron waits for this script.
+	setsid /bin/sh $S/usb-setup </dev/null >/dev/null 2>&1 &
+fi
+if [ -d /sys/class/net/usb0 ] && ! ifconfig usb0:1 | grep -q 'addr:10\.55\.0\.2 '; then
+	ifconfig usb0:1 10.55.0.2 netmask 255.255.255.0 up
+fi
+
+netstat -ltn | grep -q ':2224 ' && exit 0
+cd $S || exit 1
+setsid ./dropbear -F -E -s -j -k -p 0.0.0.0:2224 -r $S/settings/SSH/dropbear_ed25519_host_key \
+	-P /var/run/kindle-owner-spare.pid </dev/null >/dev/null 2>&1 &
+exit 0

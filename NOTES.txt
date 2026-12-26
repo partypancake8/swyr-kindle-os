@@ -1,0 +1,93 @@
+swyr, an operating system for the Kindle Paperwhite 1 (2012, Wi-Fi). Design notes.
+
+WHAT IT IS
+One small root filesystem of our own: busybox, a C library, an SSH server, a Wi-Fi client, our start scripts, the replacement services
+from services/, and KOReader as the only thing on screen. The core is about 6 MB, KOReader about 85 MB. No program, library or script in it
+comes from Amazon: check.sh compares every file with the stock 5.6.1.1 system. Paths and agreements between the parts are in PATHS.txt.
+
+BOOT SEQUENCE
+Stages A and B (safe proof, then our kernel)
+  1. Bootloader and kernel start. Partition 1 is still the stock system and stays untouched.
+  2. The boot switch from install/ runs before any Amazon service, checks model, flag file, battery and image, copies the core
+     into RAM, mounts KOReader from the image file on the books partition, writes /run/kos/boot.env and starts our /sbin/init. If anything is off
+     it steps aside and the stock system starts.
+Stage C (nothing Amazon left running or installed)
+  The same image is written to partition 1. The kernel starts our /sbin/init directly as process 1. There is no boot.env, so init keeps the root
+  read only, puts what changes in RAM, uses the folder kindle-os on partition 3 as /data and finds the books partition by itself.
+From here all stages are the same
+  3. init mounts what it needs and starts the login first, in a supervisor of its own (/etc/service.first): sshd, the cable as a network with both
+     addresses, wifi from the saved networks, and the watchdog that goes back to stock.
+  4. The screen and the boot picture (/etc/rc.d/S1*).
+  5. Books partition and KOReader are mounted (kos-storage).
+  6. /etc/rc.d/S2* to S8*: touch, time, KOReader preparation. Each script gets 90 seconds at most.
+  7. runsvdir keeps the other services alive: kosd (power, buttons, cover, front light), upload, reader.
+  8. kos-reader starts KOReader on /mnt/us/documents. If it ends, it starts again.
+Steps 4 to 8 can hang or fail without the login noticing. /run/kos/boot-order shows the times of a start.
+
+A ROOT LOGIN IN EVERY STATE
+The rule: the Mac can always log in, and nothing about the reader can prevent it.
+The cable is a network unless someone asks for the drive. The kernel has no gadget that is both at once (it came with 2.6.32), so drive mode is a visit: it
+  ends on eject, unplug, no use or two hours, and the network comes back by itself. During the visit only the login over wifi is there.
+A start is good only when somebody has really logged in from another machine. KOReader running for a minute says nothing: the screen may be dead, or no network
+  may be there. Every ssh session passes through kos-session, which tells kos-health, the only program that writes the health mark and clears the counter
+  of failed starts.
+Until then the start is on probation. Ten minutes after init began, without a login, kos-health writes the counter to its limit and BOOT_STOCK to the drive, lets go
+  of the partitions and restarts into the stock system. It runs beside everything else, so it works when the start itself is stuck. The restart is forced
+  after 90 seconds if something hangs on the way down.
+When the Mac has seen several good starts it writes /data/trust-boot. From then on a start counts as good once init is done, sshd answers and the cable
+  carries its address, so the Kindle can be used away from the Mac. The counter of failed starts is then cleared only after KOReader has run five minutes
+  without a break, not by a login, or a kernel that crashes soon after every start would restart for ever.
+Below that: a kernel crash restarts after 10 seconds, and a kernel that freezes should be restarted by the chip's own watchdog: by its
+  source the kernel's driver arms it at start (127 seconds) and feeds it every 10. Nothing of ours opens it. Not seen on the device yet.
+What it does not cover: a sleeping Kindle on wifi alone cannot be reached until its button is pressed, and in stage C there is no stock system to go back to.
+
+DECISIONS AND REASONS
+Runs from RAM in stages A and B. The image file sits on the same partition a computer wants to use as a drive, so the system must be able to let
+  go of it. 6 MB of 256 MB is a small price.
+C library: glibc 2.13 as built by Debian 7 for soft-float ARM. The device's kernel is 2.6.31. Debian 7 is the last Debian whose library accepts it
+  (its own minimum is 2.6.26), and it has the symbols KOReader was linked for (2.12). The copy inside the KOReader project's compiler
+  exists only for linking: its loader crashes at once when run, which the emulated start showed. The stock library was not used, as nothing of
+  Amazon's userland is wanted. Our programs are compiled from source with that compiler: busybox 1.36.1, dropbear 2026.95, wpa_supplicant 2.10,
+  dosfstools 4.2.
+Process 1 in stages A and B is still the stock init program, idle, because upstart 0.6.6 cannot be replaced while running. In stage C it is gone.
+SSH: root, keys only, password login compiled out. Ports 22 and 2223. The key file and host keys live in /data/ssh.
+Four failed KOReader starts in a row: first an installed KOReader update is given up, then (stages A and B) the same way back to the stock system as above.
+  In stage C it keeps trying and SSH stays reachable.
+KOReader updates from its own menu are unpacked to /mnt/us/koreader-app, fitted, tried once and mounted over the built in copy. They belong to the image they were
+  made for: a new image starts with its own KOReader again.
+The owner's settings: once per installation, KOReader is told to open on /mnt/us/documents, only where nothing was chosen before, and to show the swyr screen at every sleep,
+  also where it was the cover of the last book. What is chosen in the menu after that stays.
+  The earlier file is kept as settings.reader.lua.before-kos.
+
+WHAT THE FINAL STAGE (C) NEEDS
+  1. Stages A and B proven on the device: screen, touch, sleep, Wi-Fi, USB and our kernel.
+  2. Our kernel running. Its modules (2.6.31-rt11-kos) are in the image; the stock kernel's are not, so stage C does not work with the stock kernel.
+  3. A saved copy of partition 1 on the Mac, checked by checksum. After this step there is no stock system to fall back to.
+  4. out/kindle-os.img (ext3, about 120 MB) written to mmcblk0p1 (350 MB) from a system that is not running from it, which stage A or B is.
+  5. Partition 3 cleaned of Amazon's files (everything except the folder kindle-os), and the folder system on the USB drive removed.
+  6. A way back that has been tried: see install/.
+
+WHAT OF AMAZON'S OR ITS SUPPLIERS' REMAINS EVEN THEN, AND WHY
+  Boot ROM, inside the i.MX508 chip. Freescale's, part of the silicon.
+  Bootloader (U-Boot), start of the storage chip, before partition 1. Open source and buildable (kernel/), but a bad write is the one mistake the
+    storage chip cannot undo, and it does nothing after the first second. Stays unless the owner decides otherwise.
+  Diagnostics system, partition 2 (mmcblk0p2, 64 MB) and its kernel. Never runs by itself. It is the rescue system, so it should stay.
+  Device identity data (serial number, board number, network address, boot mode), a small raw area of the storage chip. Written per device at the
+    factory; the bootloader and kernel read it and it cannot be made again from anything else.
+  E-ink waveform, its own small area at byte 29626368 of the storage chip, file waveform_to_use.gz. E Ink's drive tables for this very panel. There is no
+    open replacement, and the wrong table can harm a panel. Read only.
+  Wi-Fi firmware, in our image under /opt/ar6k/target/AR6003/hw2.1.1/bin (11 files). Atheros code that runs inside the radio chip. No open
+    replacement exists for the AR6003.
+  Touch firmware, inside the Cypress touch chip itself. Not in our image. The stock copy was /lib/firmware/cyttsp.
+  Kernel and modules: stock until stage B, then ours, built from Amazon's published source, which is Linux 2.6.31 with drivers by
+    Freescale and Amazon's Lab126. The source is theirs under the GPL, the build is ours.
+
+A NEWER KERNEL
+Honest answer: months, not days, for a daily reader. Mainline Linux has the i.MX50 chip, and since September 2026 a board file for a relative, the
+  Kindle 4 (imx50-amazon-yoshi.dts), but that file covers only storage and the serial console: no screen, touch, battery, Wi-Fi, USB or
+  sleep. There is no file for the Paperwhite 1. Mainline has no driver for this chip's e-ink controller. A first draft of one was posted in 2022
+  (Andreas Kemnade) and is not in the tree; what has been merged for the Kobo Aura, same chip, is only the e-ink power chip. The closest thing to a shortcut is github.com/davidar/kindle-epdc,
+  a driver outside the kernel for the same controller in the Kindle Touch. In November 2026 it draws on a real panel, on
+  the 2.6.31 kernel, and calls itself a test harness, not a display server. Also missing would be this board's front light, power chip, cover sensor and
+  battery gauge drivers, and suspend. So swyr ships the kernel that drives this hardware today. KOReader talks to the
+  e-ink driver through Amazon's interface, which would have to be recreated too.

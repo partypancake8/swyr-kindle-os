@@ -1,0 +1,162 @@
+#!/bin/sh
+# What the USB cable does. The rule: it is a network (root login) unless someone asks for the
+# drive, and it always becomes a network again by itself.
+#   network             make the cable a network now: usb0 with 192.168.15.244 and 10.55.0.2
+#   keep                do that at start and check it every few seconds (service "cable")
+#   mode                print "network" or "drive"
+#   mode drive          offer the books partition as a drive. Ends on eject, unplug, no use for
+#                       10 minutes, or after 2 hours, and then the cable is a network again
+#   mode network        end drive mode now
+#   gadget, drive       called by kosd: at start, and when a computer opens the cable
+# The 2.6.31 kernel has no gadget that is a drive and a network at once (g_multi came with
+# 2.6.32), so during drive mode there is no login over the cable. Login over wifi stays.
+RUN=/run/kos
+UDC=/sys/devices/platform/fsl-usb2-udc
+LUN=$UDC/gadget/gadget-lun0/file
+ETHER=/sys/module/g_ether/parameters/on		# only with our own kernel
+FLAG=$RUN/usb-host				# keeps the reader service from starting
+SESSION=$RUN/usb-drive				# process id of a running drive mode
+SV=/etc/service/reader
+WAIT_CABLE=300 WAIT_FIRST=90 WAIT_IDLE=600 WAIT_MAX=7200
+[ -r /etc/kos/usb.conf ] && . /etc/kos/usb.conf
+cd / || exit 1
+log() { echo "$(date '+%F %T') kos-usb: $*" >&2; }
+up() { cut -d. -f1 /proc/uptime; }
+screen() { [ ! -e /dev/fb0 ] || timeout 10 fbink -q -c -f -m -M "$1" >/dev/null 2>&1; }
+session() { [ -s $SESSION ] && kill -0 "$(cat $SESSION)" 2>/dev/null; }
+connected() {
+	for f in /sys/devices/platform/aplite_charger.0/connected $UDC/connected; do
+		[ -r $f ] && { [ "$(cat $f)" = 1 ]; return; }
+	done
+	return 1
+}
+has() { ip addr show dev usb0 2>/dev/null | grep -q "inet $1/24"; }
+
+network() {
+	if [ ! -d /sys/class/net/usb0 ]; then
+		[ ! -d /sys/module/g_file_storage ] || timeout 30 modprobe -r g_file_storage
+		if [ -e $ETHER ]; then echo 1 >$ETHER
+		# The addresses of the network card, the same ones the login on Amazon's system uses,
+		# so the Mac takes it for the same interface with the same settings.
+		else timeout 30 modprobe g_ether dev_addr=02:4b:45:59:21:f4 host_addr=02:4b:45:59:21:f5; fi
+		i=0; while [ ! -d /sys/class/net/usb0 ] && [ $i -lt 20 ]; do i=$((i + 1)); usleep 100000; done
+		[ -d /sys/class/net/usb0 ] || return 1
+	fi
+	has 192.168.15.244 || ifconfig usb0 192.168.15.244 netmask 255.255.255.0 up
+	has 10.55.0.2 || ifconfig usb0:1 10.55.0.2 netmask 255.255.255.0 up
+	has 192.168.15.244 && has 10.55.0.2
+}
+locked() { ( flock 9; "$@" ) 9>$RUN/usb.lock; }
+ensure() { session || locked network; }
+
+let_go() {	# the last tries end whatever still uses the partition
+	i=0
+	until kos-storage umount 2>/dev/null; do
+		i=$((i + 1)); [ $i -le 10 ] || return 1
+		if [ $i -ge 5 ]; then for m in /opt/koreader /mnt/us; do
+			grep -q " $m " /proc/mounts && fuser -km $m >/dev/null 2>&1
+		done; fi
+		sleep 1
+	done
+}
+used() { for f in /sys/block/*/"${KOS_USERDEV##*/}"/stat "/sys/block/${KOS_USERDEV##*/}/stat"; do [ -r "$f" ] && cat "$f"; done; }
+
+offer() {	# the drive is let go: show it to the computer until it is done with it
+	if [ -e $ETHER ]; then echo 0 >$ETHER
+	else timeout 30 modprobe -r g_ether; fi
+	timeout 30 modprobe g_file_storage removable=y
+	[ -e $LUN ] || { log "no USB drive driver"; return 1; }
+	echo "$KOS_USERDEV" >$LUN || { log "could not open the drive to the computer"; return 1; }
+	log "drive offered"
+	start=$(up); last=$start; before="$(used)"; limit=$WAIT_FIRST; gone=0
+	while :; do
+		sleep 2
+		now=$(up); after="$(used)"
+		[ "$after" = "$before" ] || { before="$after"; last=$now; [ $((now - start)) -lt 5 ] || limit=$WAIT_IDLE; }
+		if connected; then gone=0; else gone=$((gone + 1)); fi
+		[ $gone -lt 2 ] || { log "unplugged"; break; }
+		[ -n "$(cat $LUN 2>/dev/null)" ] || { log "ejected"; break; }
+		[ ! -e $RUN/usb-cancel ] || { log "ended on request"; break; }
+		[ ! -e $RUN/stopping ] || { log "ended, the Kindle is switching off"; break; }
+		[ $((now - last)) -lt "$limit" ] || { log "not used for $limit s"; break; }
+		[ $((now - start)) -lt "$WAIT_MAX" ] || { log "longer than $WAIT_MAX s"; break; }
+	done
+	sync
+	echo >$LUN
+}
+run_session() {
+	[ -r $RUN/boot.env ] || { log "no boot.env"; return 1; }
+	. $RUN/boot.env
+	rm -f $RUN/usb-cancel
+	i=0
+	until connected; do
+		i=$((i + 1))
+		[ $i -le $WAIT_CABLE ] && [ ! -e $RUN/usb-cancel ] && [ ! -e $RUN/stopping ] || { log "no cable, drive mode ended"; return 0; }
+		sleep 1
+	done
+	: >$FLAG
+	# Ask KOReader to save and quit, and end it if it does not. Never wait for it longer than this.
+	pid="$(cat $SV/supervise/pid 2>/dev/null)"
+	i=0
+	while [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ $i -lt 20 ]; do
+		[ $((i % 6)) -ne 0 ] || timeout 5 lipc-set-prop -q kos request usb
+		i=$((i + 1)); sleep 1
+	done
+	sv -w 7 force-stop $SV >/dev/null 2>&1
+	lipc-get-prop -q kos request >/dev/null 2>&1	# takes back a request nobody read
+	screen "connected to a computer. eject the drive or unplug the cable to read."
+	if let_go; then locked offer; else log "books partition is busy, drive not offered"; fi
+	# On the way down kos-shutdown waits for this to end. Mounting the drive again now, with a check
+	# of it, would race with the power going off.
+	[ ! -e $RUN/stopping ] || return 0
+	# The login first, then the books.
+	locked network || log "cable network did not come back, the cable service keeps trying"
+	i=0
+	until kos-storage mount check; do
+		i=$((i + 1))
+		[ $i -lt 5 ] || { log "could not mount the books partition again, restarting"; kos-shutdown reboot; return 1; }
+		sleep 2
+	done
+	[ ! -e $RUN/stopping ] || return 0
+	kos-ko-prepare
+	rm -f $FLAG
+	sv up $SV
+	log "back to reading"
+}
+
+case "${1:-}" in
+network) ensure ;;
+keep)
+	n=0
+	while :; do
+		if ensure; then
+			[ $n -eq 0 ] || log "cable network up"
+			n=0
+		else
+			[ $((n % 720)) -ne 0 ] || log "no cable network yet"	# once an hour
+			n=$((n + 1))
+		fi
+		sleep 5
+	done ;;
+mode)
+	case "${2:-}" in
+	'') if session; then echo drive; else echo network; fi ;;
+	network) session && : >$RUN/usb-cancel; exit 0 ;;
+	drive)
+		session && exit 0
+		[ -r $RUN/boot.env ] || { log "no books partition to offer"; exit 1; }
+		setsid "$0" session </dev/null >>$RUN/log/usb.log 2>&1 & ;;
+	*) exit 2 ;;
+	esac ;;
+session)
+	session && exit 0
+	echo $$ >$SESSION
+	run_session; rc=$?
+	rm -f $SESSION $RUN/usb-cancel
+	exit $rc ;;
+gadget) ensure ;;
+drive)	# kosd saw a computer. Nothing to do in network mode; in drive mode stay until it is over,
+	# because kosd keeps the Kindle awake as long as this runs.
+	while session; do sleep 1; done ;;
+*) echo "usage: kos-usb network | keep | mode [drive|network] | gadget | drive" >&2; exit 2 ;;
+esac

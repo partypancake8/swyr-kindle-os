@@ -1,0 +1,28 @@
+#!/bin/sh
+# Before every start of KOReader (kos-reader), at boot, and after the USB drive comes back: the
+# folders and files KOReader expects on the books partition. kos-reader handles KOReader updates.
+KO=/mnt/us/koreader
+grep -q ' /mnt/us ' /proc/mounts || exit 0
+if [ -r /run/kos/boot.env ] && [ "$(kos-storage state)" = readonly ]; then
+	kos-notice "The books drive has an error and is read only: reading progress is not saved. Restart swyr, the drive is repaired at the start."
+	exit 0
+fi
+
+# KOReader empties a file before it writes it again and does not notice when that fails: on a full
+# drive settings and reading progress would be lost. Its cache of prepared books can go any time.
+room() { df -Pk /mnt/us | awk 'NR == 2 { print int($4 / 1024) }'; }
+if [ "$(room)" -lt 16 ]; then
+	[ ! -d "$KO/cache/cr3cache" ] || find "$KO/cache/cr3cache" -type f -delete
+	sync
+	[ "$(room)" -ge 16 ] || kos-notice "The books drive is full: $(room) MB free. Reading progress may be lost. Delete some books."
+fi
+
+mkdir -p "$KO/patches" "$KO/ota" "$KO/settings/SSH" /mnt/us/fonts /mnt/us/documents
+# The swyr look. Put back when it is gone, but not when the owner changed it or switched it off in KOReader.
+for f in /usr/share/kos/koreader-brand/user-patches/*.lua; do
+	[ ! -f "$f" ] || [ -e "$KO/patches/${f##*/}" ] || [ -e "$KO/patches/${f##*/}.disabled" ] || cp "$f" "$KO/patches/"
+done
+cmp -s /usr/share/kos/2-kos.lua "$KO/patches/2-kos.lua" || cp /usr/share/kos/2-kos.lua "$KO/patches/2-kos.lua"
+# this path is compiled into KOReader's SSH server
+cmp -s /opt/koreader/sftp-server "$KO/sftp-server" || cp /opt/koreader/sftp-server "$KO/sftp-server"
+exit 0

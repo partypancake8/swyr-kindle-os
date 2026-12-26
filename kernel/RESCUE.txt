@@ -1,0 +1,314 @@
+RESCUE: WHAT THE KINDLE DOES WHEN SOMETHING IS BROKEN, AND HOW TO GET BACK IN
+THE NEXT ONE, "rescue 7", is built beside this (kindle-build/kernel/out-next, sources kernel/next, build.sh next) and not proven on the Kindle: gate/GATE.txt, THE NEXT KERNEL.
+What is different in it for whoever uses it: a crash or a hang over partition 3, the books drive, partition 1 or the screen ends after three starts in rescue with its login, and that thing is left alone. With a file RESCUE,
+or after such crashes, keys that lie only on partition 1 do not log in: the two built-in keys and those in kindle-os/ssh on partition 3 do. `start-note get looks` shows what crashed, leave-rescue clears it. When the books drive
+was formatted without a partition table no such note is possible: then every start opens its login for 2 minutes before it goes on.
+
+Our kernel carries a small system of our own inside itself. At every start it runs first, before anything on the
+storage chip is read: it switches on the network over the USB cable, starts an SSH server (port 2223, key only), and
+then decides: start the system on partition 1, or stay in rescue. A healthy start passes through it in a few seconds and
+keeps the cable network.
+
+It stays in rescue when
+- a file named RESCUE (or RESCUE.txt) lies at the top of the books drive
+- the last three starts did not prove good. The count is the file kindle-os/tries on partition 3. Rescue adds one at every
+  start. swyr deletes it when the start proved good: after 300 seconds of the reader running, or at a clean shutdown or
+  restart of a start that was healthy. With Amazon's system on partition 1 the start switch in install/ counts
+  in tries itself, and rescue counts only the starts that never got as far as that switch, in kindle-os/unheard: at three it stays.
+- partition 1 does not mount, or has no working /sbin/init and /bin/sh, and could not be written again from the books drive
+- partition 1 holds another system than swyr, and this kernel's drivers or swyr's start script are missing (test B at the end)
+- the storage chip does not answer, or looking at partition 1 takes longer than 90 seconds
+Trouble with partition 3 (settings) or with the books drive is no reason to stay.
+
+IT DOES NOT STAY FOR GOOD
+- After 10 minutes without a login it restarts and tries one normal start. If that start is not good either, the Kindle is back
+  in rescue at the next one, and tries again 10 minutes later. There is no limit.
+- A press of the power button tries that normal start at once.
+- A file RESCUE holds it: no try after 10 minutes and none by the button, until somebody logs in and removes the file
+  (leave-rescue does).
+- After a login nothing happens by itself while somebody is logged in, and for one hour after the last login ended.
+- Without power from the cable and without a login it switches off after 30 minutes. The minutes are added up over the tries, in
+  kindle-os/rescue-dark on partition 3. This also holds with a file RESCUE. On cable power it stays on.
+- While a kernel is half written (flash-kernel began and did not end well) it neither restarts nor switches off, and leave-rescue
+  refuses. The file /run/hold says so; a good flash-kernel removes it.
+- If nothing can be written to partition 3, a restart would forget the minutes and the rewrites. Then: after three starts that were
+  not good it starts the system directly, without a restart. In the other cases it restarts by itself only on cable power and only
+  if partition 1 was not written in this session. The button always works.
+
+A START THAT CRASHES OR HANGS ENDS BY ITSELF
+- A crash restarts the Kindle after 10 seconds: "panic=10" is in the kernel's own command line, and rescue sets it again as its first
+  step, together with panic_on_oops, so a crashed driver does not leave a half dead kernel. If that restart itself gets stuck, the
+  chip's watchdog follows.
+- The chip's watchdog restarts the Kindle 127 seconds after it was last fed. Amazon's driver fed it for ever as long as the clock ran.
+  Ours (patches/0004) does so only for 120 seconds after the driver started: far more than a start needs, and with the 127 a start whose
+  first program hangs is over within 250 seconds.
+- Rescue ends the kernel's feeding as its first step after mounting /sys and feeds itself, only when it gets on: at each step and every
+  5 seconds while it looks at the storage. If it hangs before the login listens, the restart comes at most 127 seconds later.
+- Once the login listens a small feeder does it every 10 seconds, as long as rescue's main loop has moved within 120 seconds. If that
+  loop hangs, the restart comes at most 260 seconds later. The feeder goes on in any case while a kernel is half written (/run/hold)
+  or somebody is logged in.
+- When rescue starts the system the kernel feeds for a window of 300 seconds. In it the system must say that it got as far as its services,
+  by writing "always" to mxc_wdt_kernel_feed (WHAT THE SYSTEM MUST DO). From then on the kernel feeds without a limit, as Amazon's does,
+  also around sleep, shutdown and kexec. Without that word the chip restarts the Kindle 300 to 430 seconds after the hand-over.
+  Why 300: Amazon's start-up reached the boot switch 10 to 18 seconds after power on, swyr its login services after about 20 and a login
+  after 26 to 54 (logs of this Kindle). So the window is more than five times the slowest start seen.
+- Such a start is counted like any other that was not good. The fourth stays in rescue with a login, and tries again after 10 minutes.
+Not covered: a hang before the watchdog driver has started, when the bootloader started the kernel (kexec-boot arms the watchdog
+before the jump, so there it is covered), and a hang of the system after it said the word, which the system's own limits must end.
+If partition 3 cannot be written, nothing is counted: then a system that hangs at every start is restarted every 7 minutes without an end.
+Rescue's login is there only for the seconds of each pass; a file RESCUE on the books drive holds it.
+A restart starts the kernel in the slot. If that is the one that hangs, it hangs again: this helps a kernel started by kexec and
+a fault that comes and goes, not a bad kernel in the slot (case 1).
+
+
+WHAT IT REPAIRS BY ITSELF
+- Partition 3, before every mount: e2fsck -p, a moment when it is clean, and e2fsck -y if that is not enough. After 5 seconds a line
+  on the screen says so. Each may take 20 minutes. If the partition still does not mount, or hangs, the system starts with its
+  settings in RAM (last but one section of this file).
+- Partition 1, when it does not mount or has no working init: if kindle-os/kindle-os.img and kindle-os/kindle-os.img.sha256 are on the
+  books drive and the checksum fits, the image is written to partition 1, read back, and started. Only when partition 1
+  is swyr's own (test A at the end); Amazon's system is never written over. Once in each rescue session. After
+  three times without a good start (kindle-os/rescue-rewrites on partition 3) it leaves it alone until leave-rescue. A file RESCUE
+  prevents it. If it did not work, the reason on the screen says why.
+
+
+GETTING IN (same for every case below marked RESCUE)
+
+Plug the Kindle into the Mac. It appears as a network adapter ("RNDIS/Ethernet Gadget") and hands the Mac the address
+192.168.15.201 by itself. Then:
+
+  K=~/kindle-build; awk '$1 == "ssh-ed25519" {print "kindle-rescue", $1, $2}' $K/kernel/rescue/host_ed25519.pub >$K/device-backup/rescue-known-hosts
+  ssh -i ~/.ssh/kindle-login-owner -p 2223 -o HostKeyAlias=kindle-rescue -o UserKnownHostsFile=$K/device-backup/rescue-known-hosts -o StrictHostKeyChecking=yes root@192.168.15.244
+
+Rescue's own key is built into the kernel, so it is known (the first line writes it down) and never learned: swyr or Amazon's system, asked
+first at the same address, would be taken for rescue for ever. The HostKeyAlias matters: the rescue system has its own identity, and without it ssh refuses, because swyr answers at
+the same address and port with another one. `hostname` says kindle-rescue in rescue. The second address is 10.55.0.2.
+If ssh finds nothing: `networksetup -listallhardwareports` must show the adapter (address 02:4b:45:59:21:f5). If it is there,
+give the Mac its address by hand: `sudo ifconfig enX 192.168.15.201 netmask 255.255.255.0`, with enX being that adapter.
+
+A second key works as well: ~/.ssh/kindle-login-spare. Both are
+built in, and the ones in kindle-os/ssh/authorized_keys on partition 3 are added.
+
+For the repairs below, once per Terminal window:
+
+  K=~/kindle-build        (and the awk line above, if that file is not there yet)
+  k() { ssh -i ~/.ssh/kindle-login-owner -p 2223 -o HostKeyAlias=kindle-rescue -o UserKnownHostsFile=$K/device-backup/rescue-known-hosts -o StrictHostKeyChecking=yes root@192.168.15.244 "$@"; }
+
+Commands on the Kindle side:
+  cat /run/why             why it stayed in rescue
+  flash-kernel FILE        writes a kernel, checks it before and after. "-" takes it from the cable
+  flash-root FILE          writes a system image to partition 1, checks it after. "-" as well, .gz is fine
+  mount-books ro|rw|off    the books drive at /mnt/us
+  leave-rescue             clears the counter and the notes of rescue, removes the RESCUE file, restarts
+Also there: dd, mount, e2fsck, mke2fs, fsck.vfat, tar, gzip, wget, vi. Partition 3 is mounted read only at /p3.
+Copying a file in: scp needs the letter O, `scp -O -P 2223 ...`.
+
+
+1. OUR KERNEL HANGS BEFORE THE RESCUE SYSTEM STARTS                                 NOT COVERED
+
+State: the bootloader loaded the kernel and it stopped in its first seconds, or the kernel slot holds something the
+bootloader rejects (a write that was cut off).
+You see: the screen stays exactly as it was. No network adapter on the Mac, no drive. The same at every start, and it may restart by
+itself every few minutes.
+Mac command: there is none. Nothing over the USB cable can fix this. The rescue system is inside the kernel that does not
+run, and the bootloader has no fallback to another kernel (last section of this file). The case has to be opened and a 1.8 V serial adapter connected.
+The steps are in /Users/owner/kindle-os/install/RECOVERY.txt. Nobody has tried them on this Kindle.
+First try the harmless thing: hold the power button for 40 seconds and let it start once more.
+The same dead end by another road: if the USB driver fails on the real hardware, the rescue system runs and nobody can reach
+it. It uses the driver Amazon uses, but built in and started at a different moment, and that has not run on a Kindle yet.
+So the first flash of a kernel that never ran on the real device carries this risk in full. That is what kexec/ is for: it
+starts this exact file from memory first, with Amazon's kernel still in the slot. See kexec/KEXEC.txt.
+How to stay out of it later: write kernels only with flash-kernel or the installer, which read them back; never restart
+when they say the slot is not good; keep the battery above half while flashing.
+
+
+2. RESCUE SYSTEM RUNS, THE SYSTEM ON PARTITION 1 IS BROKEN                          RESCUE
+
+State: partition 1 does not mount, or has no working init, and there was no good copy on the books drive to repair it from.
+You see: white screen, "swyr rescue", the reason, and the login line. If the screen part fails, the old picture stays;
+the login works regardless.
+Fix, on the Mac:
+
+  gzip -1 -c ~/kindle-build/out/kindle-os.img | k flash-root -
+  k leave-rescue
+
+Expected: "system written and read back: ... bytes". Books, settings and Wi-Fi are on other partitions and stay.
+
+
+3. SYSTEM STARTS, KOREADER DOES NOT                                                 SWYR'S OWN LOGIN, OR RESCUE
+
+State: partition 1 is fine as far as starting goes, but KOReader does not run.
+You see: the boot picture, a frozen screen, or KOReader appearing and vanishing. The Mac shows the network adapter.
+Fix, first way: swyr's own login is up at the same address, without the alias:
+
+  ssh -i ~/.ssh/kindle-login-owner -p 2223 root@192.168.15.244 'tail -50 /data/log/reader.log'
+
+Second way, if that login does not answer: hold the power button until it restarts (up to 40 seconds), and give it a
+minute. After the third such start the fourth stays in rescue, and tries again after 10 minutes. If the login does answer and you want rescue now:
+
+  ssh -i ~/.ssh/kindle-login-owner -p 2223 root@192.168.15.244 'touch /mnt/us/RESCUE; reboot'
+
+In rescue: `k cat /p3/kindle-os/log/reader.log`, or put the system back with the two commands of case 2. `k leave-rescue`
+alone gives the present system three more starts.
+
+
+4. PARTITION 3 (SETTINGS) IS BROKEN                                                 NOT A REASON FOR RESCUE
+
+State: it did not mount and e2fsck could not repair it. The system runs with settings in RAM: starts are not counted, and what is
+set is lost at the next start. Login works with the two built in keys.
+Fix: this makes it empty. Wi-Fi passwords and the keys stored there are lost, books and KOReader settings are not.
+Get into rescue first (a file RESCUE on the books drive, restart).
+
+  k 'mke2fs -q -t ext3 -I 128 -O ^resize_inode,^dir_index /dev/mmcblk0p3 && leave-rescue'
+
+
+5. THE BOOKS DRIVE IS BROKEN                                                        NOT A REASON FOR RESCUE
+
+State: partition 4 does not mount. The rescue system notes it and starts partition 1 anyway. KOReader cannot run without its books
+drive, so for you this looks like case 3.
+Fix, in rescue: look first without changing anything, then repair.
+
+  k 'losetup -o $(( $(od -An -tu4 -j454 -N4 /dev/mmcblk0p4) * 512 )) /dev/loop5 /dev/mmcblk0p4; fsck.vfat -n /dev/loop5'
+  k 'fsck.vfat -a -w /dev/loop5; losetup -d /dev/loop5; leave-rescue'
+
+With the books drive unreadable a RESCUE file cannot work either. From swyr's login: `echo 3 >/data/tries; sync; busybox reboot -f`.
+The plain `reboot` is a clean one and clears the count.
+
+
+6. ANOTHER KERNEL, WHILE THE PRESENT ONE STILL REACHES RESCUE                        RESCUE
+
+With the gate in the slot (gate/GATE.txt) do not do this with our kernel: it would overwrite the gate and Amazon's kernel. Amazon's kernel may be written
+this way at any time, that takes the gate out.
+
+Get into rescue (RESCUE file, restart), then:
+
+  k flash-kernel - < ~/kindle-build/kernel/out/uImage
+  k leave-rescue
+
+Expected: "kernel written and read back". If it says "nothing written", the old kernel is untouched. If it says THE KERNEL SLOT IS
+NOT GOOD, do not restart, run it again: a restart in that state is case 1.
+A new kernel needs the matching modules in the system image, so write the image built with it as well (case 2).
+Amazon's kernel can be written back the same way (~/kindle-build/fw/uImage). It has no rescue system of ours in it.
+
+
+The bootloader, the serial number area and the waveform area are never written by any of these commands.
+
+
+WHOSE IS PARTITION 1?
+
+Rescue asks by itself, from the first block of partition 1 alone (function "whose" in rescue/root/init). A spare superblock is never
+asked: our image is shorter than the partition, so Amazon's old ones stay readable behind it.
+  swyr    the 16 bytes at 1128 are 6b6f732d707741318000000000000001, the number rootfs/assemble.sh gives every image (mke2fs -U).
+          A write of ours that was cut off counts as swyr, because the first block is written first.
+          AN IMAGE BUILT WITH ANOTHER NUMBER WOULD COUNT AS NOT OURS: that line of assemble.sh must stay as it is.
+  other   any other file system: 53 ef at 1080. Amazon's system on this Kindle has 380c7f4e6e0041a1a03f9af1686e2334.
+  none    no file system to be seen there, or it cannot be read.
+A. Before it writes partition 1 from the books drive, before the image is looked at:
+   swyr: goes on as described above. other: NEVER writes, whatever lies on the books drive, with or without the mark; the reason says
+   "Partition 1 is not swyr's, it is left alone". none: writes only if partition 3 is mounted and has the file
+   kindle-os/system-is-swyr; else it stays, "Nothing says that partition 1 was swyr's, it is left alone".
+B. Before it starts partition 1, if that is not swyr: only when /lib/modules/(uname -r)/modules.dep on partition 1 is there and not empty,
+   AND the file system/fixup on partition 3 has the words "swyr boot hook". Otherwise it stays, "Amazon's system cannot run under this
+   kernel, ...", and names which is missing. Without a partition 3 that mounts it stays too. A stand-in /usr/sbin/kos-health in
+   Amazon's system changes nothing here; this test comes before the count of the starts.
+flash-root, run by hand, asks nothing of this: it writes what it is given.
+
+
+WHAT THE SYSTEM MUST DO
+
+Everything the rescue system and the system on partition 1 tell each other. The folder kindle-os on partition 3 is /data in swyr.
+
+Partition 1:
+  /sbin/init, /bin/sh       must work, or partition 1 counts as broken
+  /usr/sbin/kos-health      its presence says "this is swyr": only then starts are counted and settings in RAM are handed over
+  /run, /data               must exist as folders
+Partition 3:
+  kindle-os/tries           failed starts in a row, a number. Rescue adds one before every start; at 3 it stays.
+                            THE SYSTEM MUST DELETE IT: after 300 seconds of the reader running, with or without trust-boot, a login or
+                            usb0, and at a clean shutdown or restart of a start that was healthy. Not earlier. Rescue sets it to 2 for a try.
+  kindle-os/ssh/authorized_keys    keys that also open rescue
+  kindle-os/unheard         starts of a system that is not ours that never reached the boot switch. Rescue adds one before each, the boot switch
+                            deletes the file with the word (below), leave-rescue deletes it too. At 3 rescue stays.
+  kindle-os/system-is-swyr  the mark: partition 1 was given to swyr. Only its presence counts. The installer of stage C writes it after partition 1
+                            was read back as ours, and removes it, with a sync, BEFORE Amazon's system is written back. Rescue only reads it.
+  system/fixup              (beside kindle-os) in stage A and B it must have the words "swyr boot hook"
+  kindle-os/rescue-dark     seconds in rescue without cable power. Rescue's own, the system leaves it alone
+  kindle-os/rescue-rewrites how often rescue wrote partition 1, then " started". Rescue's own, the system leaves it alone
+In RAM, handed over at the start:
+  /run/rescue/settings-in-ram      exists only when partition 3 could not be mounted. /run and /data are then mounted already (tmpfs, 16 MB
+                            and 8 MB). The system must keep both mounts, must not try to mount partition 3, and should say on the screen that
+                            settings are not kept. It must not take a missing trust-boot or tries for trouble in such a start.
+The chip's watchdog, /sys/devices/platform/mxc_wdt.0/ (127 seconds after the last feeding it restarts the Kindle; it cannot be stopped):
+  mxc_wdt_kernel_feed       THE WORD: THE SYSTEM MUST WRITE always HERE, once, as soon as its services run, at the latest 300 seconds after the
+                            start. Rescue leaves 300 here at the hand-over. If the word does not come, the chip restarts the Kindle.
+                              F=/sys/devices/platform/mxc_wdt.0/mxc_wdt_kernel_feed; [ ! -e $F ] || echo always >$F
+                            Meaning of the file, the same as in rescue 3: a number = the kernel feeds for so many seconds from now, 0 = not
+                            any more, always = without a limit. Reading it gives "always" or the seconds left. Only what rescue leaves in it
+                            changed: rescue 3 left always, rescue 4 leaves 300.
+                            swyr (image pass 6): both lines are right as they are, nothing to change. /sbin/init writes 300, which only
+                            begins the window anew, and the service "probation" (kos-health watch) writes always as its first step. The line in
+                            /sbin/init is no longer needed under this kernel; it still helps under rescue 3 and when the boot switch has said
+                            the word before swyr starts. The line in kos-health is a must now.
+                            AN IMAGE WITHOUT THE WORD (pass 5 and older) RUNS FOR 5 TO 7 MINUTES AND IS RESTARTED, after three starts it ends in
+                            rescue. Installers must refuse it under this kernel: look for mxc_wdt_kernel_feed in its /usr/sbin/kos-health.
+                            A partition 1 that is not ours: the boot switch (install/device/stage.sh) does it in two steps.
+                            1. As soon as it has counted the start: rm -f $D/unheard; sync. The start got as far as the switch, that is all rescue
+                               counts here. Without it the fourth start stays in rescue.
+                            2. The word only where Amazon's start-up may go on under our kernel or a kernel is about to be written (stock, before
+                               the write): F=/sys/devices/platform/mxc_wdt.0/mxc_wdt_kernel_feed; [ ! -e $F ] || echo always >$F
+                            Not earlier: until then the window is the net under the switch's own work. It needs no word before a plain restart,
+                            which is better off with the chip behind it, nor before swyr, whose init begins a new window and whose probation says
+                            the word. Under Amazon's kernel the file does not exist and nothing happens. A start-up that hangs before the word
+                            ends in the slot's kernel: Amazon's during the proof, rescue in stage B.
+                            Whoever writes 0 or a number later begins a new countdown. Nobody but rescue and /sbin/init should.
+  mxc_wdt_keepalive         any write feeds once. Not needed by the system.
+  Shutdown and restart      nothing to do. The kernel stops feeding in its last step, so a restart that gets stuck there is ended by the chip
+                            after at most 127 seconds. A power off that works is not disturbed.
+  Sleep                     nothing to do after the word: the driver does exactly what it did (the chip's watchdog rests in sleep). Do not sleep
+                            before the word. After waking the rest of the window goes on, and then the chip restarts the Kindle.
+  kexec                     write 90 to mxc_wdt_timeout right before the jump, as kexec-boot does. That also feeds. The new kernel's driver sets
+                            127 again when it starts. If it is one of ours, its 120 seconds begin anew.
+  panic                     10 already. swyr goes on setting panic_on_oops itself; rescue leaves it at 1 for swyr.
+Books drive:
+  RESCUE or RESCUE.txt      at the top: the next start stays in rescue
+  kindle-os/kindle-os.img   the installed system image, and
+  kindle-os/kindle-os.img.sha256   its checksum as sha256sum prints it (64 hex digits first). Whoever installs an image must put both there,
+                            the .sha256 NOT BEFORE STAGE C (as long as partition 1 is Amazon's there is nothing for it to repair):
+                            the old .sha256 away first, then the image, then the new .sha256. Without them rescue cannot repair partition 1.
+Login:
+  the second public key is /Users/owner/kindle-build/keys/kindle-login-spare.pub. The image should carry it too.
+
+
+WHAT THE BOOTLOADER DOES, FROM ITS SOURCE
+
+Read in Amazon's published u-boot for this board (imx50_yoshime3, release 5.6.1.1), unpacked in
+/Users/owner/kindle-build/kernel/read/uboot. The bootloader on the device could be older than that.
+
+A main kernel with a bad magic, a bad header checksum or a bad data checksum: it stops. It does not go to the diagnostics
+kernel, not to fastboot, and it does not restart.
+- common/cmd_bootm.c:707, 714, 732 find the three errors, bootm_start (218-223) prints "can't get kernel image!", do_bootm
+  returns 1 (595-596).
+- common/main.c:425-440 runs the start command once and ignores the result, then the loop from line 472 waits at the prompt
+  "uboot > " on the serial port, for ever. USB stays off. The settings that would retry, count failed starts or start a watchdog
+  do not exist in include/configs/imx50_yoshime3.h.
+So a bad checksum is NOT a second safety net. Never invalidate the kernel on purpose: that makes case 1 by hand.
+
+Start modes. The only choice is the word "bootmode" in the idme area (byte 0x3F000 of the boot area, imx50_yoshime3.h:101).
+board/imx50_yoshi/imx50_yoshi.c:905-968 reads it at every start:
+  main       the kernel at 0x41000 (imx50_yoshime3.h:98). Any unknown word does the same (line 961)
+  diags      the diagnostics kernel at 0xE41000 (imx50_yoshime3.h:100)
+  fastboot   the small BIST program at 0x1E000 (imx50_yoshime3.h:103, common/cmd_boot.c:82-139), which offers fastboot over USB
+  factory    on a charger: changes the word to diags and starts that (931-946). Otherwise it switches off
+  reset      BIST does a reset
+No key, no power button hold and no USB state is read. Only a character on the serial port stops a start (common/main.c:214).
+The word stays until someone changes it: diags and fastboot are not one-shot, and nothing goes back to main by itself.
+
+Fastboot or the chip's USB loader with the case closed, once the main kernel is bad: no. Fastboot comes up only if bootmode was
+set to fastboot before, by a system that was still running. The chip's USB loader comes up only when the boot area itself is
+unreadable or a test point inside is held.
+Fastboot cannot try a kernel either: its "boot" runs the same start command again (drivers/usb/gadget/fastboot.c:1045-1055), it does
+not start what was sent.
+
+What does work as a second net: set the word to fastboot BEFORE flashing a kernel. Then the restart after the flash ends in
+fastboot instead of the new kernel, and the slot can still be rewritten from the Mac. But setting it back to main is the
+moment of truth again, so it protects against a bad write and not against a kernel that hangs. kexec protects against that.

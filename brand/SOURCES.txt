@@ -1,0 +1,12 @@
+logo        /Users/owner/logo/swyrlogowhite.svg, the owner's own file.
+            Only the fill is changed, white to black. swyrlogoblack.svg in the same folder cannot be used:
+            its picture lies outside its own page, so it renders blank.
+Inter       4.1, Medium and Bold, https://github.com/rsms/inter/releases/tag/v4.1, SIL Open Font License 1.1
+            (koreader/overlay/fonts/swyr/Inter-OFL.txt). Menus and the line on each screen. Inter is close to the
+            system font of Apple devices, San Francisco, which may not be bundled.
+Literata    Regular, Italic, Bold, Bold Italic, https://github.com/googlefonts/literata, SIL Open Font License 1.1
+            (koreader/overlay/fonts/swyr/Literata-OFL.txt). Default book font, drawn for e-books.
+not used    Silkscreen, a pixel font: it has no lowercase letters, so the name would read as capitals.
+icons       none added. The menu icons are KOReader's own (AGPL v3, https://github.com/koreader/koreader).
+preview     the two mocks are screens of the Linux build of KOReader v2026.07.1 at 758 x 1024, 212 dpi, with these
+            files applied. Page text: Moby-Dick, Herman Melville, public domain.

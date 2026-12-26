@@ -1,0 +1,40 @@
+#!/bin/sh
+# Root login with a key only. Passwords are compiled out. In /etc/service.first, so it is
+# there before, and without, the screen, the books and KOReader.
+# Host keys: whatever is in /data/ssh/host_*. The installer carries the present ones over,
+# so computers that know this Kindle still do. Port 2223 is the one in use before swyr.
+# -e gives sessions the environment of this service (path and time zone); -c sends every
+# session through kos-session, which notes that a login works.
+# The keys of the image are always added to the list in /data, so that a damaged list cannot shut the
+# owner out. If /data cannot be written, a list and a fresh host key in RAM still let the owner in.
+# Every start of Amazon's system makes all of /data writable for a group, and dropbear refuses
+# a key list that others could have changed. So the modes are put right each time, or, where
+# that is not possible, the key list is used from a copy in RAM.
+D=/data/ssh LOG=/data/log/sshd.log
+{ mkdir -p $D /data/log && true >>$LOG; } 2>/dev/null || LOG=/run/kos/log/sshd.log
+B=/etc/kos/authorized_keys
+all() { while read -r t k x; do [ -z "$k" ] || grep -qF "$k" "$1" 2>/dev/null || return 1; done <$B; }	# every built in key in file $1?
+all $D/authorized_keys || { echo; cat $B; } 2>/dev/null >>$D/authorized_keys
+{ chmod go-w /data; chmod 700 $D; chmod 600 $D/authorized_keys $D/host_*; } 2>/dev/null
+if [ -s $D/authorized_keys ]; then
+	if ! all $D/authorized_keys || [ -n "$(find /data $D $D/authorized_keys -prune \( -perm -020 -o -perm -002 -o ! -user 0 \) 2>&1)" ]; then
+		R=/run/kos/ssh
+		mkdir -p $R && chmod 700 $R && { cat $D/authorized_keys; echo; cat $B; } >$R/authorized_keys && chmod 600 $R/authorized_keys && D=$R
+	fi
+else
+	D=/etc/kos
+fi
+K=
+# Only what really is a host key: dropbear stops at anything else, also at the .pub beside it.
+good() { dropbearkey -y -f "$1" >/dev/null 2>&1; }
+for k in /data/ssh/host_*; do good "$k" && K="$K -r $k"; done
+if [ -z "$K" ]; then
+	for k in /data/ssh/host_ed25519 /run/kos/host_ed25519; do
+		[ -s $k ] || dropbearkey -t ed25519 -f $k >/dev/null 2>&1
+		good $k && { K="-r $k"; break; }
+	done
+fi
+for f in /etc/TZ /data/tz; do [ -s $f ] && { TZ="$(cat $f)"; export TZ; }; done
+# Not under the name "dropbear": KOReader has an SSH server too (port 2222), and stops it by force
+# with "killall -9 dropbear".
+exec /usr/sbin/dropbearmulti dropbear -F -E -s -e $K -D $D -c /usr/sbin/kos-session -p 22 -p 2223 -P /run/dropbear.pid 2>>$LOG

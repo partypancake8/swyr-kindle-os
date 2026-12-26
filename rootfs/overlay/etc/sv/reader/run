@@ -1,0 +1,11 @@
+#!/bin/sh
+# KOReader, restarted whenever it ends. Waits here while a computer has the drive, or while
+# the Kindle shuts down. A flag nobody is behind any more is dropped after two minutes.
+FLAG=/run/kos/usb-host
+i=0
+while [ -e $FLAG ]; do
+	if [ "$(kos-usb mode)" = drive ]; then i=0; else i=$((i + 1)); fi
+	[ $i -le 120 ] || { echo "reader: dropped a stale usb-host flag"; rm -f $FLAG; }
+	sleep 1
+done
+exec kos-reader

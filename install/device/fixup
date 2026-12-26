@@ -1,0 +1,9 @@
+#!/bin/sh
+# swyr boot hook. Lives at /var/local/system/fixup, which the stock job
+# filesystems_var_local runs before any Amazon service starts, and waits for.
+# The jailbreak's own script was there first (it is kept and still runs first).
+# The word BRIDGE_REV in this line stops an older jailbreak job from replacing this file.
+B=/var/local/kindle-os
+[ ! -f $B/backup/stage-a/fixup.orig ] || /bin/sh $B/backup/stage-a/fixup.orig || :
+[ ! -f $B/boot/stage.sh ] || /bin/sh $B/boot/stage.sh || :
+exit 0

@@ -1,0 +1,160 @@
+A START BY THE BOOTLOADER: WHAT IS KNOWN, WHAT IS OPEN, WHAT CAN BE DONE BEFORE THE FLASH
+2026-12-25. Source read, a u-boot built from it run without the device. Nothing was flashed.
+
+The gate (way B) and the jobs for A are now a finished part: gate/GATE.txt. What is said about them below is the first trial.
+The real bootloader was read on 2026-12-25 (A below): an older build than the published source, it reads all 14 MB and takes the gate and both kernels in the emulation. gate/GATE.txt, VERDICTS.
+
+IN SHORT
+- Amazon's published bootloader, built and run in an emulated processor, takes our exact uImage and jumps into it just as it does with Amazon's.
+- Damaged kernel: it stops at a serial prompt for ever. Kernel that hangs: the bootloader is gone and has started no watchdog.
+  Neither ends in anything the Mac can reach.
+- An overlooked net exists: a "gate" of 340 bytes in the first sector of the slot, with BOTH kernels in the slot. It starts Amazon's kernel unless
+  told to try ours once, and arms the watchdog first. The write that matters shrinks from 5.4 MB to one 512 byte sector.
+  A trial of it runs in emulation. It is not a finished part.
+- Before any flash: read the real bootloader out of the chip's memory (reading only) and run that one in the same emulation.
+
+Paths: U = /Users/owner/kindle-build/kernel/read/uboot (config include/configs/imx50_yoshime3.h)
+       L = /Users/owner/kindle-build/kernel/read/linux
+       E = /Users/owner/kindle-tmp/kindle-os-kernel/bl (run.py = the emulation, out/ = its results)
+
+
+THE DEVICE-FREE RUN
+u-boot.bin from kernel/out-uboot (Amazon's source unchanged, TYPE=prod) runs from its _start on an emulated Cortex-A8 (Unicorn 2.1.4)
+to the kernel's first instruction, or to its prompt. Its own code does the clocks, caches, translation tables, self test, idme, both checksums,
+the copy, the tag list and the jump.
+Made up: eMMC answers, serial port, timer, PLL lock bits, idme values. Left out: the first program (plugin) and the memory setup (lpddr2_init).
+Not modelled: timing, real caches, drivers. The kernels themselves are not run in it.
+  our uImage (c14b9822...), bare and padded to 4096    JUMP 70008000, r0=0 r1=2955 r2=70000100, all 5441568 bytes right at the target
+  Amazon's uImage (control)                             the same jump, registers, control registers and tags, 4748160 bytes right
+  our uImage in the diagnostics slot, word "diags"      the same jump
+  one bit wrong in magic, header or data                PROMPT
+  write cut off after 1, 300, 1184 or 1328 blocks       PROMPT, all four
+  word "fastboot"                                       reads 256 KB from 0x1E000 of the boot partition to 79800000 and jumps there
+
+
+1. EVERY STEP FROM POWER ON TO THE KERNEL
+ 1  Chip ROM reads the start of eMMC boot partition 1 (the Kindle reports boot_partition 0x48, that is partition 1).
+    U/board/imx50_yoshi/flash_header.S:203-227
+ 2  First program: CPU clock to 800 MHz, all clocks on, ROM copies u-boot to chip memory F8007000. flash_header.S:35-191
+ 3  Interrupts off, caches and translation off, L2 set up, bus rights, PLL2 400 and PLL3 216 MHz, all clock gates open.
+    U/cpu/arm_cortexa8/start.S:137, board/imx50_yoshi/lowlevel_init.S:186-190
+ 4  Stack, empty variables, translation tables on. start.S:160-183
+ 5  Caches on, machine number 2955, tag address 70000100, timer, serial port, eMMC. U/lib_arm/board.c:326-357, imx50_yoshi.c:876-903
+ 6  idme mailbox: if user area 0x3F000 carries the magic, its 5 KB replace the idme area, once. common/cmd_idme.c:189-257
+ 7  Board number read, 256 MB memory set up. imx50_yoshi.c:161, dram_init
+ 8  Quick memory test over all but the top 16 KB. board.c:484. It overwrites memory, so nothing left there below the top 16 KB can be relied on
+ 9  The word bootmode chooses the start command. board.c:531, imx50_yoshi.c:905-968
+10  One second in which a character on the serial port stops it. common/main.c:214
+11  bootm 0x41000: ALWAYS reads 14 MB to 70800000, whatever the image's size. common/image.c:732-738
+12  Magic, header checksum, data checksum, processor type. common/cmd_bootm.c:707, 714, 732
+13  Copy to the load address 70008000. cmd_bootm.c:337-351. Room before it meets its source: 8355840 bytes, ours needs 5441568
+14  Tags: core, serial, boot mode, revision, board id, MAC, self test, memory. No command line, no ramdisk. lib_arm/bootm.c:112-148
+15  Caches written back and off, translation off, L2 bit on. cpu/arm_cortexa8/cpu.c:135-180
+16  Jump: r0 = 0, r1 = 2955, r2 = 70000100. lib_arm/bootm.c:163
+
+
+DIFFERENCES FROM A START BY KOS-KEXEC
+ a  Finding and checking the image, load and entry address      HANDLED  run above; both headers have the same type, load and entry fields
+ b  Size                                                         HANDLED  steps 11 and 13, run above
+ c  Registers                                                    HANDLED  run above; kexec/kos_kexec_stub.S sets the same three
+ d  Tag list                                                     HANDLED  same tags, same order: kos_kexec_main.c boot_parameters(), run above. The kernel
+                                                                          reads them in L/arch/arm/kernel/setup.c:589-712
+ e  Command line                                                 HANDLED  neither gives one, the built-in one counts
+ f  Caches and translation at the jump                           HANDLED  off in both, L2 bit left on in both; the kernel empties the caches again
+                                                                          (L/arch/arm/mm/proc-v7.S __v7_setup). Run above for u-boot's side
+ g  Clock gates: all open from u-boot, as Amazon left them       HANDLED  the kernel sets all eight registers itself, L/arch/arm/mach-mx5/
+    from kexec                                                            clock_mx50_yoshime.c:3426 on
+ h  Memory bus: full speed from u-boot, 24 MHz when idle         HANDLED  kexec switches it up first (kos_kexec_main.c go()). A bootloader start is
+    under Amazon's kernel                                                 the easier case
+ i  Old interrupts and DMA                                       HANDLED  after u-boot nothing runs. Again the easier case
+ j  WATCHDOG: kexec comes with 90 s running, u-boot starts       OPEN     u-boot writes no watchdog register (run above). A hang before our driver
+    none                                                                  starts (mxc_wdt.c:491) is ended by nobody. The gate closes this
+ k  USB CONTROLLER: before a kexec Amazon's kernel has already   OPEN     same driver as Amazon's, but built in, started at late_initcall and used by our
+    run it. After u-boot (no USB code in this build) ours is              ramdisk (patches/0003). Emulated only. If it fails the kernel lives and nobody
+    the first to touch it since the reset                                 can log in: REVIEW-B1 S5
+ l  Power chip, eMMC, e-ink, touch, Wi-Fi, charger: Amazon's     OPEN,    u-boot sets up only the eMMC of these. Amazon's kernel starts them from this same
+    kernel AND programs had set them up before a kexec           small    state every day with the same driver source; ours differs by config-changes.txt,
+                                                                          four patches and the ramdisk
+ m  Is the bootloader on this Kindle the published one?          OPEN     see the next section. Until then all of the above is true of the source
+
+
+CAN THE SOURCE BE TRUSTED FOR THIS KINDLE
+No backup and no part of the update holds the real bootloader. For it: a serial log of another Paperwhite 1 (mobileread.com, post 3908866) shows
+"U-Boot 2009.08-lab126 (Jan 08 2013 - 21:47:48)", "Board: Celeste (256 MB)", "Quick Memory Test 0x70000000, 0xfffc000" and
+"Booting kernel from Legacy Image at 70800000". Our build prints the last three the same ("Celeste WFO" for this board number). So addresses and
+order agree with a real one of the same model. It does not show the size it reads, nor this Kindle's version.
+
+It can probably be read with no write at all. u-boot runs in chip memory F8007000 to F80183B0. By the source Amazon's kernel takes its pieces of
+that memory from the bottom, 24 KB in all, F8000000 to F8005FFF (mx50_freq.c:411-437, pm.c:235, sdma_malloc.c:222, first fit in lib/genalloc.c). So the
+bootloader that started the Kindle should still lie there, with its version text. The kernel's log on this Kindle confirms the pool of 128 KB.
+  Job: a small static program maps /dev/mem read only at F8000000, 128 KB, and sends it over the login. Then its version text, a comparison
+  with our build, and the same emulation with the REAL code, both kernels and the damaged ones.
+  Risk: a wrong read ends the program. Nothing is written. If it was overwritten, we know no less than now.
+  Not this way: /sys/block/mmcblk0/device/boot_config switches the whole eMMC over to the boot partition (L/drivers/mmc/core/mmc.c:368-371).
+  With mounted disks every other read and write would then go to the bootloader's area. Do not use it.
+
+
+2. WHAT THE BOOTLOADER DOES WITH A BAD KERNEL
+ Damaged, half written or bad checksum   "can't get kernel image!", then the prompt "uboot > " on the serial port for ever (cmd_bootm.c:218-223, 595;
+                                         main.c:425-440, 472). No restart, no fastboot, no diagnostics, no USB. "failbootcmd" is for a failed self test only.
+                                         MAC: NO. Tried, seven ways
+ Good checksum, hangs after the jump     The bootloader is no longer there. Before our watchdog driver: hangs for ever. After it: the chip restarts, and
+                                         the same kernel starts again; nothing counts it. MAC: NO, unless rescue gets as far as its login
+ Holding the button                      the same start again, no key is read
+ Fastboot                                only if the word was "fastboot" BEFORE that start. A running Linux can set it through the mailbox (Amazon's idme program
+                                         does), the bootloader never sets it by itself. The word stays over hangs and restarts
+ What fastboot can do                    U/drivers/usb/gadget/fastboot.c:640-1097: getvar, setvar (idme words), download, flash, erase, eraseall, check, continue,
+                                         reboot, powerdown. "flash kernel" writes the slot. "setvar bootmode main" and "reboot" leave it from the Mac.
+                                         "boot" does NOT start what was sent, it runs the start command again (1045-1055). "eraseall" also erases the bootloader
+ Diagnostics slot                        0xE41000, same code, chosen only by the word "diags", which stays too
+
+
+3. THE WAYS, BEST FIRST
+
+ A  READ THE REAL BOOTLOADER, RUN IT IN THE EMULATION (section above)
+    Proves    that this Kindle's bootloader takes these bytes, and whether it reads 14 MB (B needs that). Closes m if the memory is intact
+    Needs     a login under Amazon's kernel, one small program, minutes
+    Breaks    nothing. Way back: not needed
+
+ B  THE GATE
+    How       Slot today: Amazon's kernel in the first 4849664 bytes, then 9.8 MB that by the layout belong to nobody. Our uImage and a copy of
+              Amazon's first 512 bytes go into that rest; Amazon's kernel still starts as before (tried: "prepared"). After reading back, ONE sector is
+              written: a header for a program of 340 bytes. Step 11 has both kernels in memory, the gate copies one to 70008000 and jumps with u-boot's registers.
+              Amazon's kernel is the default. Ours is started only if a mark in the always powered clock chip register (SRTC LPGR, 53FA401C, unused
+              by the kernel, but its bits 31 to 28 belong to the chip's own start-up program and must stay 0: gate/GATE.txt, THE WORDS) says "once". The gate deletes the mark, reads it back, checks our kernel's sum, sets the watchdog to 90 s, then starts it.
+    Proves    the real thing: our exact kernel, by the bootloader, after a real reset, as often as wanted, with nobody near it
+    Back      hang: chip restart, mark gone, Amazon's kernel. Crash: restart after 10 s, the same. Runs without a login: its own limits restart it, the same.
+              Mark lost or register does not hold it: Amazon's kernel. After enough good starts one more sector makes ours the default; then the
+              mark says "trying" until our system clears it, and a start that finds "trying" takes Amazon's
+    Tried     E/gate.S, mkslot.py, 8 runs behind the published u-boot: no mark, once, garbage mark, our kernel damaged, register does not hold, ours as
+              default, ours as default after a hang, prepared but not switched. Each time the right kernel, whole, with the right registers
+    Can break Dark if the gate itself does not start (A makes that small), or if power goes in the one sector's write (a moment, instead of seconds).
+              A sector is the eMMC's smallest unit; that it is written whole or not at all is likely, not promised by this chip's papers here
+    Needs     1. A, showing the 14 MB. 2. A look that slot bytes 4849664 to 14680063 are really unused (reading). 3. LPGR tried under Amazon's kernel: write it,
+              restart by the chip, read it. 4. The chip test of kexec-boot passed: a hang rests on it. 5. Amazon's kernel is no longer covered by u-boot's
+              checksum: read it back before the switch. 6. install-b.sh, stage.sh, restore-kernel.sh, uninstall-b.sh and rescue's flash-kernel write whole
+              kernels from the start of the slot and would remove the gate: they need a change, tests and a review. Our uImage stays as it is
+
+ C  NEVER FLASH: Amazon's kernel stays and starts ours by kexec at every start
+    Proves    nothing about the bootloader, and needs nothing from it. Breaks nothing; every restart is Amazon's kernel
+    Costs     a longer start every time, and Amazon's start-up must stay intact. The fallback if A shows a different bootloader
+
+ D  A REHEARSAL: our own u-boot build, started by kexec into chip memory, starts our uImage from the unused part of the slot
+    Proves    j, k and l only partly: u-boot's hand-over on the real chip, but no real reset before it, and not Amazon's binary
+    Back      the watchdog set by kexec, then Amazon's kernel. Breaks nothing in the slot
+    Needs     a changed kexec module, a u-boot with another start command, a review. Not worth it if B is done
+
+ E  THE WORD "fastboot" SET BEFORE THE WRITE
+    Proves    nothing about the kernel. Helps only against a write cut off by power: the next start is fastboot, the Mac writes the slot again
+    Can break Dark if this Kindle's BIST program is missing or its USB does not work with the Mac: never tried here, and the mailbox replaces serial, MAC and
+              board number with it. Setting the word back to main is the unprotected start again. Not recommended
+
+ F  OUR uImage IN THE DIAGNOSTICS SLOT
+    Proves    truly that the bootloader starts this kernel (same code, tried above), with the main slot untouched
+    Can break "diags" is kept over a hang and a chip restart. Only a Linux that runs can set it back. So if our kernel does not start, this is as
+              dark as a bad flash, and the diagnostics kernel is gone as well. NOT a safe test. Not recommended
+
+ G  THE FLASH AS PLANNED, nothing more
+    j, k, l and m stay open, all four with the case open as the way back.
+
+RECOMMENDATION: A before anything else; if it shows the 14 MB read, put the kernel in behind the gate (B) instead of over Amazon's kernel.

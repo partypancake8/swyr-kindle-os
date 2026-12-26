@@ -1,0 +1,28 @@
+#!/bin/sh
+# Once per installation, and after a reset or damage of the settings: make KOReader open on the book folders and draw its own
+# sleep screen. The settings file is kept beside it as settings.reader.lua.before-kos.
+S=/mnt/us/koreader/settings.reader.lua
+mkdir -p /mnt/us/koreader /mnt/us/documents /mnt/us/fonts
+# A damaged file is put away, and the copy KOReader keeps beside it used, as KOReader would do.
+# Only the interpreter can tell, with a 3 of its own: one that is not there, was killed or found no
+# memory says nothing about the settings.
+lua() { /opt/koreader/luajit -e "$1" 2>/dev/null; }
+good() { lua "local ok, t = pcall(dofile, '$1') if not ok and tostring(t):find('not enough memory') then os.exit(4) end os.exit(ok and type(t) == 'table' and 0 or 3)"; }
+lua 'return 1' || { echo "first run: KOReader's interpreter does not run, nothing done"; exit 1; }
+if [ -e $S ]; then
+	cat $S >/dev/null || { echo "first run: the settings cannot be read, nothing done"; exit 1; }
+	good $S; case $? in
+	0) ;;
+	3)	D=$S.damaged; i=1; while [ -e $D ]; do i=$((i + 1)); D=$S.damaged-$i; done
+		echo "first run: settings damaged, kept as ${D##*/}"
+		mv $S $D ;;
+	*) echo "first run: the look at the settings was cut short, nothing done"; exit 1 ;;
+	esac
+fi
+if [ ! -e $S ] && [ -s $S.old ] && good $S.old; then cp $S.old $S; fi
+[ -f $S ] && [ ! -f $S.before-kos ] && cp $S $S.before-kos
+cd /opt/koreader && ./luajit /usr/share/kos/first-run.lua $S || exit 1
+B=/usr/share/kos/koreader-brand
+if [ -f $B/first-run.lua ]; then ./luajit $B/first-run.lua $S || exit 1; fi
+sync
+exit 0

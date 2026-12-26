@@ -1,0 +1,15 @@
+#!/bin/busybox sh
+# mount-books [ro|rw|off]   the books partition at /mnt/us. It is a FAT volume behind
+# a small partition table of its own inside partition 4.
+DEV=${KOS_BOOKSDEV:-/dev/mmcblk0p4}
+L=/dev/loop6
+if [ "${1:-rw}" = off ]; then
+	umount /mnt/us || exit 1
+	losetup -d $L 2>/dev/null
+	exit 0
+fi
+grep -q ' /mnt/us ' /proc/mounts && { mount -o remount,${1:-rw} /mnt/us; exit; }
+off=$(od -An -tu4 -j454 -N4 $DEV | tr -d ' ')
+case "$off" in ''|0) echo "no volume found in $DEV"; exit 1 ;; esac
+losetup -d $L 2>/dev/null
+losetup -o $((off * 512)) $L $DEV && mount -t vfat -o ${1:-rw},noatime,shortname=mixed $L /mnt/us || { losetup -d $L; exit 1; }

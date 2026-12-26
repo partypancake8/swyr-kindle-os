@@ -1,0 +1,4 @@
+#!/bin/sh
+# Page for sending books over Wi-Fi: http://swyr-reader.local/
+mkdir -p /data/log
+exec /usr/sbin/kos-upload >>/data/log/upload.log 2>&1

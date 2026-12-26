@@ -1,0 +1,6 @@
+#!/bin/sh
+# Supervised by runsvdir: started again if it ever dies.
+mkdir -p /run/kos /data/log
+log=/data/log/kosd.log
+[ "$(stat -c %s "$log" 2>/dev/null || echo 0)" -lt 300000 ] || mv "$log" "$log.old"
+exec /usr/sbin/kosd >>"$log" 2>&1

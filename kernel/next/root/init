@@ -1,0 +1,462 @@
+#!/bin/busybox sh
+# First program of our kernel, in its built-in ramdisk. Opens the way in over the
+# USB cable before the storage chip is touched, then either starts the system on
+# partition 1 or stays here. What each case looks like: kernel/RESCUE.txt.
+[ $$ = 1 ] || { echo "only as the first program of the kernel"; exit 1; }
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin HOME=/root
+# a crash restarts the Kindle after 10 seconds, also one in a driver that the rest would survive
+mount -t proc proc /proc; echo 10 >/proc/sys/kernel/panic
+OOPS=$(cat /proc/sys/kernel/panic_on_oops); echo 1 >/proc/sys/kernel/panic_on_oops
+umask 022
+GE=/sys/module/g_ether/parameters/on
+CABLE=/sys/devices/platform/aplite_charger.0/connected	# only there while a cable gives power
+WD=/sys/devices/platform/mxc_wdt.0	# the chip's watchdog restarts the Kindle 127 seconds after the last feeding
+LOG=/run/rescue.log
+VERSION=$(cat /etc/rescue-version)
+P1=/dev/mmcblk0p1
+P3=/dev/mmcblk0p3
+D=/p3/kindle-os
+IMG=/mnt/us/kindle-os/kindle-os.img
+RETRY=600		# seconds without a login until a normal start is tried
+AFTER_LOGIN=3600	# the same once somebody was here, from the end of the last login
+DARK=1800		# seconds without cable power and without a login until it switches off
+WINDOW=300		# seconds a started system has to say that it got as far as its services
+STALE=120		# seconds this script may be silent before the feeder stops feeding
+OURS=6b6f732d707741318000000000000001	# the number every swyr image's file system has (rootfs/assemble.sh, mke2fs -U)
+REWRITES=3		# rewrites of partition 1 without a good start in between
+OPEN=120		# seconds with a login before anything is looked at, in a start whose crash nobody could count
+LOOKS=3			# starts one after the other that ended in a crash or a hang while something was looked at
+
+say() { echo "rescue: $*"; echo "$*" >>$LOG; echo "rescue: $*" >/dev/kmsg; } 2>/dev/null
+now() { read -r t _ </proc/uptime; t=${t%%.*}; }
+# the shell's own sleep ends early when a process it started ends
+nap() { now; e=$((t + $1)); while [ $t -lt $e ]; do usleep 200000; now; done; }
+# Says "still getting on". Until the login listens this feeds the watchdog itself, then the feeder does.
+alive() {
+	now; echo $t >/run/beat
+	[ -z "$FEEDER" ] || return 0
+	echo 1 >$WD/mxc_wdt_keepalive
+	grep -q ':08AF 0*:0000 0A ' /proc/net/tcp || return 0	# port 2223, listening
+	feeder </dev/null >/dev/null 2>&1 &
+	FEEDER=$!
+}
+in_session() { grep -q 'auth succeeded' /run/sshd.log && [ "$(pidof dropbear | wc -w)" -gt 1 ]; }
+# Feeds only while process 1 gets on, or while a restart would do harm: a kernel is half written, or somebody
+# is logged in. Whatever of it hangs, nobody feeds any more and the chip restarts the Kindle.
+feeder() {
+	while :; do
+		now; read -r beat </run/beat
+		if [ $((t - ${beat:-0})) -lt $STALE ] || [ -s /run/hold ] || in_session; then echo 1 >$WD/mxc_wdt_keepalive; fi
+		usleep 10000000
+	done
+}
+mounted() { grep -q " $1 " /proc/mounts; }
+number() { case "$1" in ''|*[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
+
+# Anything that could hang or crash in a driver runs beside this script, never in
+# it: if process 1 dies the kernel stops.
+W=0; WHO=main
+within() { # within TENTHS COMMAND...: true if it finished in time and well
+	n=$1; shift
+	W=$((W + 1)); wf=/run/within.$WHO.$W
+	( "$@"; echo $? >$wf ) &
+	while [ ! -s $wf ] && [ $n -gt 0 ]; do usleep 100000; n=$((n - 1)); done
+	wr=$(cat $wf 2>/dev/null); rm -f $wf
+	[ "$wr" = 0 ]
+}
+
+usb_on() {
+	[ -d /sys/class/net/usb0 ] || echo 1 >$GE
+	[ -d /sys/class/net/usb0 ] || return 1
+	ifconfig usb0 192.168.15.244 netmask 255.255.255.0 up
+	ifconfig usb0:1 10.55.0.2 netmask 255.255.255.0 up
+}
+
+keep() { # keep NAME COMMAND...: run it, start it again if it ends
+	k=$1; shift
+	( while :; do "$@"; sleep 1; done ) >>/run/$k.log 2>&1 &
+	echo $! >/run/$k.keeper
+}
+unkeep() { kill "$(cat /run/$1.keeper)"; kill "$(cat /run/$1.pid)"; } 2>/dev/null
+
+screen() { # screen LINE...: beside this script, one after the other; every step may fail
+	(
+		flock 9
+		[ -d /sys/class/graphics/fb0 ] || {
+			# a screen that crashes the kernel must not take the login with it for ever
+			s=$(start-note get screen) || s=0; s=$(number "${s##* }")
+			[ $s -lt $LOOKS ] || { say "the screen crashed or hung $s times one after the other, it stays as it is"; : >/run/screen.done; exit; }
+			start-note put screen "screen $((s + 1))"
+			insmod /lib/eink_fb_waveform.ko
+			l=/dev/loop7
+			losetup -r -o $((4096 * 7233)) $l /dev/mmcblk0 && mount -t vfat -o ro $l /mnt/wfm
+			insmod /lib/mxc_epdc_fb.ko default_panel_hw_init=1 default_update_mode=1
+			echo "" >/proc/wf/path
+			umount /mnt/wfm; losetup -d $l
+			i=0; while [ ! -d /sys/class/graphics/fb0 ] && [ $i -lt 20 ]; do usleep 250000; i=$((i + 1)); done
+		}
+		screen-text "$@"
+		[ -e /run/screen.done ] || start-note put screen ""
+		: >/run/screen.done
+	) 9>/run/screen.lock >>$LOG 2>&1 &
+}
+
+# ---- looking at the storage chip, in a process of its own ----------------------------
+
+# /run/at: the step it is at, so that a step that hangs can be left out.
+# /run/busy: what it is doing that may take long; the limit of 90 seconds rests meanwhile.
+at() { echo "$1" >/run/at; }
+busy() { if [ -n "$1" ]; then say "$1"; echo "$1" >/run/busy.new; mv /run/busy.new /run/busy; else rm -f /run/busy; fi; }
+verdict() { [ -n "$noted" ] || notes_over; echo "$*" >/run/verdict.new; mv /run/verdict.new /run/verdict; exit 0; }
+
+open_settings() { # checked before every mount; a clean one takes a moment
+	mounted /p3 && return 0
+	busy "Checking the settings (partition 3)."
+	timeout 1200 e2fsck -p $P3 >>$LOG 2>&1; r=$?
+	[ $r -lt 4 ] || { say "settings: damaged (e2fsck -p says $r), repairing"; timeout 1200 e2fsck -y $P3 >>$LOG 2>&1; }
+	mount -t ext3 -o noatime $P3 /p3; r=$?
+	busy
+	return $r
+}
+
+asked_for() { # is there a file RESCUE? 0 yes, 1 no, 2 the books drive cannot be read
+	was=; mounted /mnt/us && was=1
+	[ -n "$was" ] || mount-books ro || return 2
+	ls /mnt/us | grep -qiE '^RESCUE(\.txt)?$'; r=$?
+	[ -n "$was" ] || mount-books off
+	return $r
+}
+
+system_good() { # is there a system on partition 1? $root says what is wrong
+	root="partition 1 (the system) does not mount"
+	mounted /newroot || mount -t ext3 -o ro,noatime $P1 /newroot || return 1
+	root="partition 1 has no working /sbin/init and /bin/sh"
+	within 100 chroot /newroot /bin/sh -c '[ -x /sbin/init ]' || return 1
+	root=
+}
+
+# Whose is partition 1? By the first block alone: our image is shorter than Amazon's system, whose spare
+# superblocks stay readable behind it. A write of ours that was cut off counts as ours, the first block goes first.
+whose() { # prints swyr, other, or none when there is no file system to be seen
+	id=$(od -An -tx1 -j1128 -N16 $P1 2>/dev/null | tr -d ' \n')
+	magic=$(od -An -tx1 -j1080 -N2 $P1 2>/dev/null | tr -d ' \n')
+	if [ "$id" = $OURS ]; then echo swyr; elif [ "$magic" = 53ef ]; then echo other; else echo none; fi
+}
+# Writes partition 1 again from the image on the books drive. $note says how it went.
+rewrite_system() {
+	mount-books ro || { note="The books drive cannot be read"; return 1; }
+	copy_back; r=$?
+	busy
+	mount-books off
+	return $r
+}
+copy_back() {
+	case $(whose) in
+	swyr) ;;
+	none) mounted /p3 && [ -e $D/system-is-swyr ] ||
+		{ note="Nothing says that partition 1 was swyr's, it is left alone"; return 1; } ;;
+	*) note="Partition 1 is not swyr's, it is left alone"; return 1 ;;
+	esac
+	[ -s $IMG ] && [ -s $IMG.sha256 ] || { note="There is no copy of the system on the books drive"; return 1; }
+	times=$(cat $D/rescue-rewrites 2>/dev/null); times=$(number "${times%% *}")
+	[ "$times" -lt $REWRITES ] || { note="It was written again $times times without a good start"; return 1; }
+	busy "Repairing the system from the copy on the books drive. Some minutes. Do not switch off."
+	want=$(head -c 64 $IMG.sha256 | tr A-F a-f)
+	[ ${#want} = 64 ] && [ "$(sha256sum <$IMG | cut -c1-64)" = "$want" ] || { note="The copy on the books drive is damaged"; return 1; }
+	: >/run/rewrote
+	mounted /p3 && mkdir -p $D && echo $((times + 1)) >$D/rescue-rewrites && sync
+	flash-root $IMG >/run/flash-root.log 2>&1; r=$?
+	cat /run/flash-root.log >>$LOG; say "$(tail -1 /run/flash-root.log)"
+	[ $r = 0 ] && grep -q "$want" /run/flash-root.log || { note="Writing it again from the books drive failed"; return 1; }
+	note="It was written again from the books drive, that did not help"
+}
+
+# Looking at a partition can crash the kernel or hang it, with every start again. So each look is noted before it, outside of every
+# file system (start-note), and the note goes when all looks are over. After three starts that never got so far, the thing that was
+# noted last is $guilty: it is not touched any more, and rescue stays with its login. $noted: the note must outlive this verdict
+note() { at $1; [ -e /run/nowhere ] || start-note put looks "$1 $looks" >>$LOG || :; }
+notes_over() { [ -e /run/nowhere ] || start-note put looks "" >>$LOG || :; }
+COUNTED="this start is counted"
+called_good() { awk -v m="rescue: $COUNTED\$" '$0 ~ m {on = 1; good = 0} / s after power on: .*, counter cleared$/ {good = on} END {exit !good}' $D/log/boot.log; }	# kos-health, cleared()
+blame() { noted=1; echo "$1" >/run/counted; root="looking at $2 crashed or hung $LOOKS times one after the other"; }
+add_keys() { [ -s $1 ] && { echo; cat $1; } >>/root/.ssh/authorized_keys; }
+
+# No place for a note, so a crash at what comes now would come again with every start, and nobody would count it. The login is open before
+# that, long enough to get in, and whoever is in keeps it open. kos-health and the proof find the reason in $D/start-note-off
+nowhere() {
+	say "$1"; echo "$1" >/run/nowhere
+	busy "Crashes of this start cannot be counted. A login is open for $((OPEN / 60)) minutes before anything is looked at."
+	nap $OPEN; while in_session; do nap 5; done
+	busy
+}
+decide() { # writes its verdict to /run/verdict: "go", or why not
+	WHO=look$1; i=0; at chip
+	until grep -q ' mmcblk0p4$' /proc/partitions; do
+		i=$((i + 1)); [ $i -le 60 ] || verdict "the storage chip or its partitions are not there"
+		usleep 250000
+	done
+	guilty=; noted=
+	if [ -s /run/looks ]; then read -r looks guilty </run/looks	# a later round of the same start
+	else
+		w=$(start-note get looks); r=$?
+		if [ $r = 3 ]; then say "$w"; start-note clear >>$LOG; w=$(start-note get looks); r=$?; fi
+		[ $r != 0 ] || w2=$(start-note put looks "${w:-settings 0}") || { w=$w2; r=1; }
+		[ $r = 0 ] || { nowhere "$w"; w=; }
+		looks=$(number "${w##* }"); if [ $looks -ge $LOOKS ]; then guilty=${w%% *}; else looks=$((looks + 1)); fi
+		echo "$looks $guilty" >/run/looks
+	fi
+	note settings
+	[ "$guilty" != settings ] || { blame looks "partition 3 (settings)"; verdict "$root"; }
+	case " $SKIP " in *" settings "*) false ;; *) open_settings ;; esac ||
+		{ say "partition 3 (settings) does not mount, going on with settings in RAM"; : >/run/settings-in-ram; }
+	add_keys $D/ssh/authorized_keys
+	if mounted /p3; then
+		if [ -s /run/nowhere ]; then mkdir -p $D && cat /run/nowhere >$D/start-note-off && sync; else rm -f $D/start-note-off; fi
+	fi
+	# the owner's own way into rescue comes before anything of partition 1
+	note books
+	[ "$guilty" != books ] || { blame looks "the books drive"; verdict "$root"; }
+	case " $SKIP " in *" books "*) false ;; *) asked_for ;; esac
+	case $? in
+	0) : >/run/asked; noted=; say "partition 1 was not looked at, keys that lie only there are not taken in"
+		verdict "a file named RESCUE is on the books drive" ;;
+	2) say "books partition does not mount" ;;
+	esac
+	note system
+	new=
+	if [ "$guilty" = system ]; then blame looks "partition 1 (the system)"
+	else
+		system_good || { umount /newroot; nap 2; system_good; }
+		add_keys /newroot/data/ssh/authorized_keys
+	fi
+	if [ -n "$root" ]; then
+		say "$root"
+		# the books drive is read for this, and what crashes then must be left alone too
+		note books
+		if rewrite_system; then looks=1; guilty=; noted=; echo $looks >/run/looks; rm -f /run/counted; note system; system_good
+		elif [ -n "$guilty" ]; then note system	# stays noted: without a login one start is tried after 10 minutes
+		fi
+		[ -z "$root" ] || verdict "$root. $note"
+		new=1
+	fi
+	# Another system than ours (Amazon's, before stage C) only with our drivers in it and our start script to call swyr
+	# A system of ours without kos-health is half a system: its starts are counted all the same
+	count=; [ ! -e /newroot/usr/sbin/kos-health ] && [ "$(whose)" != swyr ] || count=tries
+	if [ "$(whose)" != swyr ]; then
+		count=${count:-unheard}
+		k=$(uname -r)
+		[ -s /newroot/lib/modules/$k/modules.dep ] || verdict "Amazon's system cannot run under this kernel, it has no drivers for $k"
+		mounted /p3 && grep -q 'swyr boot hook' /p3/system/fixup || verdict "Amazon's system cannot run under this kernel, swyr's start script is not on partition 3"
+	fi
+	# Our system clears "tries" when the start proved good (kos-health). With Amazon's there our start script on
+	# partition 3 counts in "tries" itself, so what is counted here are the starts that never got to it: "unheard".
+	counted=
+	if [ -n "$count" ] && mounted /p3; then
+		n=$(number "$(cat $D/$count 2>/dev/null)")
+		if [ "$n" -ge 3 ] && [ -z "$new" ]; then
+			echo $count >/run/counted
+			[ $count != tries ] || { echo "0 left $(uname -v)" >$D/kernel-starts; sync; }
+			[ $count = tries ] || verdict "Amazon's system hung in its last three starts, before swyr's start script"
+			verdict "the last three starts did not prove good"
+		fi
+		[ -z "$new" ] || n=0
+		# what rescue remembered from bad days is void after a start that proved good
+		w=$(cat $D/rescue-rewrites 2>/dev/null)
+		if [ "$n" = 0 ] && [ -z "$new" ]; then
+			rm -f $D/rescue-dark; start-note put dark "" >>$LOG
+			case "$w" in *started) rm -f $D/rescue-rewrites; w= ;; esac
+		fi
+		case "$w" in ''|*started) ;; *) echo "$w started" >$D/rescue-rewrites ;; esac
+		mkdir -p $D
+		# Good starts of this kernel one after the other, no other kernel between: what flash-kernel --last-resort asks for. The
+		# start before this one was good when the system took "tries" away AND said so in its log, behind the line that rescue wrote
+		# there. A counter that anybody else took away is no such word. leave-rescue and kos-health put "left" when it is none.
+		if [ $count = tries ]; then
+			g=; s=; v=; read -r g s v <$D/kernel-starts; g=$(number "$g")
+			if [ "$v" != "$(uname -v)" ]; then g=0; elif [ "$n" = 0 ] && [ -z "$new" ] && [ "$s" = started ] && called_good; then g=$((g + 1)); fi
+			echo "$g started $(uname -v)" >$D/kernel-starts
+			mkdir -p $D/log; echo "$(date '+%F %T') $(cut -d. -f1 /proc/uptime) s after power on: rescue: $COUNTED" >>$D/log/boot.log
+		fi 2>/dev/null
+		echo $((n + 1)) >$D/$count && sync && counted=1 || say "the start counter could not be written"
+	fi
+	if [ -n "$count" ] && [ -z "$counted" ]; then
+		# Nobody would ever know that the system hangs at every start. So every fourth start stays here, once, with a login
+		[ "$guilty" != unsaved ] || { echo unsaved >/run/counted; note unsaved; noted=1
+			verdict "partition 3 (settings) cannot be written, so nobody knows whether the last three starts were good"; }
+		note unsaved; noted=1
+	fi
+	start-note put screen "" >>$LOG
+	mounted /p3 && umount /p3
+	verdict go
+}
+
+start_system() {
+	say "starting /sbin/init on partition 1"
+	[ ! -e /run/screen.lock ] || { i=0; while [ ! -e /run/screen.done ] && [ $i -lt 100 ]; do usleep 100000; i=$((i + 1)); done; }
+	# The cable stays a network with both addresses: the system takes over usb0 as it
+	# is (kos-usb), and writes 0 to g_ether's "on" when it wants to be a USB drive.
+	unkeep sshd; unkeep udhcpd
+	[ -z "$HELPER" ] || echo "$OLDHELPER" >/proc/sys/kernel/hotplug
+	# a system that is not ours gets the kernel's own setting back; ours sets it itself
+	[ -e /newroot/usr/sbin/kos-health ] || echo "${OOPS:-0}" >/proc/sys/kernel/panic_on_oops
+	if [ -e /run/settings-in-ram ] && [ -e /newroot/usr/sbin/kos-health ]; then
+		mount -t tmpfs -o mode=755,size=16m tmpfs /newroot/run && mkdir /newroot/run/rescue &&
+			echo "partition 3 does not mount" >/newroot/run/rescue/settings-in-ram
+		mount -t tmpfs -o mode=755,size=8m tmpfs /newroot/data
+	fi
+	umount /p3 2>/dev/null
+	# Handed over: the kernel feeds the watchdog again, for this window only. The system writes "always" into the
+	# same file once its services run. A start that hangs before that is ended by the chip, and counted.
+	echo $WINDOW >$WD/mxc_wdt_kernel_feed
+	[ -z "$FEEDER" ] || kill $FEEDER
+	umount /dev/pts; umount /sys; umount /proc
+	exec switch_root /newroot /sbin/init
+}
+
+# ---- staying here ----------------------------------------------------------------------
+
+remember() { # remember NAME TEXT: a note on partition 3 for the next start; true if it is really there
+	mounted /p3 && mount -o remount,rw /p3 || return 1
+	mkdir -p $D && echo "$2" >$D/$1
+	sync; mount -o remount,ro /p3
+	echo 3 >/proc/sys/vm/drop_caches
+	[ "$(cat $D/$1 2>/dev/null)" = "$2" ]
+}
+let_go() { umount /mnt/us; umount /newroot; umount /p3; sync; } 2>/dev/null
+restart() {
+	say "restarting"
+	within 200 let_go
+	reboot -f -n &
+	nap 30
+	echo 1 >/sys/devices/platform/mxc_wdt.0/wdog_rst	# the chip resets itself
+	nap 30
+}
+power_off() {
+	say "no cable power and no login for $((DARK / 60)) minutes, switching off"
+	within 100 remember rescue-dark 0; within 100 start-note put dark ""
+	within 200 let_go
+	poweroff -f -n &
+	nap 60
+}
+# One normal start, by a restart. Comes back only when that cannot be done with sense.
+try_start() { # try_start button|clock
+	say "trying a normal start ($1)"
+	saved=; if within 100 remember rescue-dark $dark; then saved=p3; elif within 100 start-note put dark "dark $dark"; then saved=note; fi
+	c=$(cat /run/counted 2>/dev/null)
+	if [ "$c" = tries ] || [ "$c" = unheard ]; then
+		# one more start, and if that is not good either, the next one ends here again
+		within 100 remember $c 2 && restart
+		say "partition 3 cannot be written, starting from here"
+		mounted /newroot || within 200 mount -t ext3 -o ro,noatime $P1 /newroot
+		mounted /newroot && start_system
+	fi
+	# Without a note a restart would forget how long the battery has been carrying this, and, without one on
+	# partition 3, that partition 1 was written already.
+	if [ "$saved" != p3 ] && [ "$1" != button ]; then
+		[ -n "$cable$saved" ] && [ ! -e /run/rewrote ] || { say "nothing can be noted on partition 3, so no restart without the button"; return; }
+	fi
+	case $c in	# one more start, and after a crash or a hang in it the next one stays here again. "unsaved": three more
+	looks) w=$(start-note get looks); within 100 start-note put looks "${w%% *} $((LOOKS - 1))" ;;
+	unsaved) within 100 start-note put looks "" ;;
+	esac
+	restart
+}
+# flash-root says when it began. Killed, or after an hour, nobody waits for it any more (leave-rescue has the same)
+writing() { w=$(number "$(cat /run/writing 2>/dev/null)"); [ "$w" -gt 0 ] && [ $((t - w)) -lt 3600 ] && pidof flash-root >/dev/null; }
+no_flag() { asked_for; [ $? = 1 ]; }
+held() { # by a file RESCUE; after a login look again whether it is still there
+	[ -e /run/asked ] || return 1
+	[ "$logins" = 0 ] && return 0
+	within 100 no_flag || return 0
+	rm -f /run/asked; return 1
+}
+
+mount -t sysfs sysfs /sys
+echo 0 >$WD/mxc_wdt_kernel_feed	# from here on only this script and the feeder feed the watchdog
+mount -t devpts devpts /dev/pts
+: >$LOG
+say "$VERSION, kernel $(uname -r) $(uname -v)"
+hostname kindle-rescue
+ifconfig lo 127.0.0.1 up
+FEEDER=; alive
+
+within 100 usb_on && say "USB network up" || say "USB network did not come up"
+keep sshd dropbear -F -E -s -K 30 -r /etc/dropbear/host_ed25519 -D /root/.ssh -p 2223 -P /run/sshd.pid
+alive
+[ -d /sys/class/net/usb0 ] && keep udhcpd udhcpd -f /etc/udhcpd.conf
+
+SKIP=; HELPER=
+for round in 1 2 3; do
+	rm -f /run/busy
+	decide $round 2>>$LOG &
+	looker=$!
+	i=0; b=0
+	while [ ! -s /run/verdict ] && [ $i -lt 900 ] && [ $b -lt 27000 ]; do
+		usleep 100000
+		[ $(((i + b) % 50)) != 1 ] || alive
+		if [ -s /run/busy ]; then
+			b=$((b + 1)); [ $b != 50 ] || [ -e /run/nowhere ] || screen "#swyr" "" "$(cat /run/busy)" "" "Then it starts by itself."
+		else i=$((i + 1)); fi
+	done
+	[ ! -s /run/verdict ] || break
+	kill $looker
+	step=$(cat /run/at)
+	case $step in
+	settings|books) say "looking at the $step partition hangs, going on without it"; SKIP="$SKIP $step" ;;
+	*) break ;;
+	esac
+done
+why=$(cat /run/verdict 2>/dev/null)
+[ "$why" = go ] && start_system
+why=${why:-"looking at the storage chip took longer than 90 seconds"}
+
+alive
+say "staying in rescue: $why"
+echo "$why" >/run/why
+within 100 umount /newroot 2>/dev/null
+within 100 mount -o remount,ro /p3 2>/dev/null
+if [ -e /run/asked ]; then
+	next="It stays here until somebody logs in and removes that file. The power button does not change that."
+else
+	next="It tries a normal start by itself after $((RETRY / 60)) minutes, again and again. To try now, press the power button."
+fi
+stay_screen() {
+	screen "#swyr rescue" "" "Why: $why." "" "$next" "" \
+		"Without power from the cable it switches off after $((DARK / 60)) minutes." "" \
+		"To log in, connect the USB cable to the Mac. Address 192.168.15.244, port 2223:" "" \
+		"ssh -i ~/.ssh/kindle-login-owner -p 2223 root@192.168.15.244" "" \
+		"To leave rescue, run there: leave-rescue"
+}
+stay_screen
+
+# The kernel calls this program for every event; it notes a press of the power button.
+OLDHELPER=$(cat /proc/sys/kernel/hotplug); HELPER=/sbin/on-event
+echo $HELPER >/proc/sys/kernel/hotplug
+
+now; last=$t; quiet=$t; logins=0
+dark=$(cat $D/rescue-dark 2>/dev/null) || { dark=$(start-note get dark) || dark=; dark=${dark##* }; }; dark=$(number "$dark")
+while :; do
+	alive
+	[ -d /sys/class/net/usb0 ] || { within 100 usb_on && [ ! -e /run/udhcpd.keeper ] && keep udhcpd udhcpd -f /etc/udhcpd.conf; }
+	now; gone=$((t - last)); last=$t
+	cable=; [ "$(cat $CABLE 2>/dev/null)" = 1 ] && cable=1
+	l=$(number "$(grep -c 'auth succeeded' /run/sshd.log)")
+	if [ "$l" != "$logins" ] || in_session; then
+		logins=$l; quiet=$t; dark=0
+	elif [ -n "$cable" ]; then dark=0
+	else dark=$((dark + gone)); fi
+	limit=$RETRY; [ "$logins" = 0 ] || limit=$AFTER_LOGIN
+	hold=; [ ! -s /run/hold ] || hold=$(cat /run/hold); [ -n "$hold" ] || ! writing || hold="The system is being written. Do not switch off."
+	if [ -n "$hold" ]; then	# a kernel is half written: any end of this session would be the end. Or flash-root is at work
+		quiet=$t; dark=0
+		[ ! -e /run/button ] || { rm -f /run/button; screen "#swyr rescue" "" "$hold"; }
+	elif [ -e /run/button ]; then
+		rm -f /run/button
+		if held; then say "power button: held here by the file RESCUE"; stay_screen; else try_start button; fi
+	elif [ $dark -ge $DARK ]; then power_off
+	elif [ $((t - quiet)) -ge $limit ]; then
+		quiet=$t
+		held || try_start clock
+	fi
+	i=0; while [ $i -lt 10 ] && [ ! -e /run/button ]; do usleep 500000; i=$((i + 1)); done
+done

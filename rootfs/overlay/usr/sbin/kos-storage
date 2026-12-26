@@ -1,0 +1,70 @@
+#!/bin/sh
+# kos-storage mount [check] | umount | umount-app | has-update | state
+# The books partition and KOReader's program files. Reads /run/kos/boot.env
+# (KOS_USERDEV, KOS_USEROFF, KOS_USERLOOP, KOS_IMGLOOP, KOS_IMAGE).
+[ -r /run/kos/boot.env ] || { echo "kos-storage: no /run/kos/boot.env" >&2; exit 1; }
+. /run/kos/boot.env
+IMGDIR=/run/kos/img
+APP=/mnt/us/koreader-app
+FSCK_LIMIT=300		# seconds a check of the books partition may take
+[ -r /etc/kos/storage.conf ] && . /etc/kos/storage.conf
+mounted() { grep -q " $1 " /proc/mounts; }
+# Is an installed KOReader update mounted over the built in copy? The built in one is a
+# mount itself when it comes from an image file, and a plain folder on a system partition.
+has_update() { [ "$(grep -c ' /opt/koreader ' /proc/mounts)" -gt "$([ -n "$KOS_IMAGE" ] && echo 1 || echo 0)" ]; }
+
+# Stock calls it /dev/loop/3, our device manager /dev/loop3.
+node() {
+	n="${1##*[!0-9]}"
+	[ -b "/dev/loop$n" ] || mknod "/dev/loop$n" b 7 "$n"
+	echo "/dev/loop$n"
+}
+
+do_mount() {
+	if ! mounted /mnt/us; then
+		l="$(node "$KOS_USERLOOP")"
+		losetup -d "$l" 2>/dev/null
+		if [ "${KOS_USEROFF:-0}" = 0 ]; then	# init could not read where the books begin. Never look for them at 0
+			KOS_USEROFF=$(od -An -tu4 -j454 -N4 "$KOS_USERDEV" 2>/dev/null | tr -dc 0-9); KOS_USEROFF=$((${KOS_USEROFF:-0} * 512))
+			[ "$KOS_USEROFF" != 0 ] || return 1
+		fi
+		losetup -o "$KOS_USEROFF" "$l" "$KOS_USERDEV" || return 1
+		if [ "$1" = check ]; then
+			timeout -k 5 "$FSCK_LIMIT" fsck.fat -a -w "$l" >>/data/log/fsck.log 2>&1
+			echo "$(date '+%F %T') check ended with $?" >>/data/log/fsck.log
+		fi
+		mount -t vfat -o rw,noatime,utf8,shortname=mixed,umask=0,quiet "$l" /mnt/us ||
+			mount -t vfat -o rw,noatime,umask=0 "$l" /mnt/us || { losetup -d "$l"; return 1; }
+	fi
+	if [ -n "$KOS_IMAGE" ] && ! mounted $IMGDIR && [ -f "/mnt/us/$KOS_IMAGE" ]; then
+		i="$(node "$KOS_IMGLOOP")"
+		losetup -d "$i" 2>/dev/null
+		# As ext2, like the boot switch: that never looks at a journal, whether there is one or not.
+		losetup -r "$i" "/mnt/us/$KOS_IMAGE" && mount -t ext2 -o ro,noatime "$i" $IMGDIR
+	fi
+	if [ -n "$KOS_IMAGE" ] && ! mounted /opt/koreader; then
+		mount --bind $IMGDIR/opt/koreader /opt/koreader || return 1
+	fi
+	# A KOReader update installed from its own menu (kos-reader), if it was made for this image.
+	if cmp -s $APP/.for /etc/kos-release && [ -f $APP/luajit ] && ! has_update; then mount --bind $APP /opt/koreader; fi
+	[ -x /opt/koreader/luajit ]
+}
+
+do_umount() {
+	while mounted /opt/koreader; do umount /opt/koreader || return 1; done
+	if mounted $IMGDIR; then umount $IMGDIR || return 1; losetup -d "$(node "$KOS_IMGLOOP")" 2>/dev/null; fi
+	if mounted /mnt/us; then sync; umount /mnt/us || return 1; losetup -d "$(node "$KOS_USERLOOP")" 2>/dev/null; fi
+	return 0
+}
+
+case "$1" in
+mount) do_mount "$2" ;;
+umount) do_umount ;;
+umount-app)	# drop an installed KOReader update, leave the built in copy
+	has_update && umount /opt/koreader
+	exit 0 ;;
+has-update) has_update ;;
+state)	# of the books partition: ok, missing, or readonly (the kernel does that at the first error it meets)
+	awk '$2 == "/mnt/us" { s = $4 } END { print s == "" ? "missing" : s ~ /^ro(,|$)/ ? "readonly" : "ok" }' /proc/mounts ;;
+*) echo "usage: kos-storage mount [check] | umount | umount-app | has-update | state" >&2; exit 2 ;;
+esac

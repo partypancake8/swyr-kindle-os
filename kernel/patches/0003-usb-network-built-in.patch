@@ -1,0 +1,266 @@
+The cable network (g_ether) can be built in while the USB drive (g_file_storage) stays a
+module, and is switched on and off at run time with /sys/module/g_ether/parameters/on.
+Fixed network addresses on both ends instead of random ones at every start, the same
+ones services/ gives the module, so the Mac sees one and the same adapter everywhere.
+diff -ru a/drivers/usb/gadget/Kconfig b/drivers/usb/gadget/Kconfig
+--- a/drivers/usb/gadget/Kconfig
++++ b/drivers/usb/gadget/Kconfig
+@@ -580,10 +580,60 @@
+ #
+ # USB Gadget Drivers
+ #
++# Outside the choice, so it can be built in while the others stay modules. Only
++# one can hold the controller at a time: see g_ether.on.
++config USB_ETH
++	tristate "Ethernet Gadget (with CDC Ethernet support)"
++	depends on NET && USB_GADGET && USB_GADGET_SELECTED
++	help
++	  This driver implements Ethernet style communication, in either
++	  of two ways:
++	  
++	   - The "Communication Device Class" (CDC) Ethernet Control Model.
++	     That protocol is often avoided with pure Ethernet adapters, in
++	     favor of simpler vendor-specific hardware, but is widely
++	     supported by firmware for smart network devices.
++
++	   - On hardware can't implement that protocol, a simple CDC subset
++	     is used, placing fewer demands on USB.
++
++	  RNDIS support is a third option, more demanding than that subset.
++
++	  Within the USB device, this gadget driver exposes a network device
++	  "usbX", where X depends on what other networking devices you have.
++	  Treat it like a two-node Ethernet link:  host, and gadget.
++
++	  The Linux-USB host-side "usbnet" driver interoperates with this
++	  driver, so that deep I/O queues can be supported.  On 2.4 kernels,
++	  use "CDCEther" instead, if you're using the CDC option. That CDC
++	  mode should also interoperate with standard CDC Ethernet class
++	  drivers on other host operating systems.
++
++	  Say "y" to link the driver statically, or "m" to build a
++	  dynamically linked module called "g_ether".
++
++config USB_ETH_RNDIS
++	bool "RNDIS support"
++	depends on USB_ETH
++	default y
++	help
++	   Microsoft Windows XP bundles the "Remote NDIS" (RNDIS) protocol,
++	   and Microsoft provides redistributable binary RNDIS drivers for
++	   older versions of Windows.
++
++	   If you say "y" here, the Ethernet gadget driver will try to provide
++	   a second device configuration, supporting RNDIS to talk to such
++	   Microsoft USB hosts.
++	   
++	   To make MS-Windows work with this, use Documentation/usb/linux.inf
++	   as the "driver info file".  For versions of MS-Windows older than
++	   XP, you'll need to download drivers from Microsoft's website; a URL
++	   is given in comments found in that info file.
++
+ choice
+ 	tristate "USB Gadget Drivers"
+ 	depends on USB_GADGET && USB_GADGET_SELECTED
+-	default USB_ETH
++	default USB_FILE_STORAGE
+ 	help
+ 	  A Linux "Gadget Driver" talks to the USB Peripheral Controller
+ 	  driver through the abstract "gadget" API.  Some other operating
+@@ -650,54 +700,6 @@
+ 
+ 	  Say "y" to link the driver statically, or "m" to build a
+ 	  dynamically linked module called "g_audio".
+-
+-config USB_ETH
+-	tristate "Ethernet Gadget (with CDC Ethernet support)"
+-	depends on NET
+-	help
+-	  This driver implements Ethernet style communication, in either
+-	  of two ways:
+-	  
+-	   - The "Communication Device Class" (CDC) Ethernet Control Model.
+-	     That protocol is often avoided with pure Ethernet adapters, in
+-	     favor of simpler vendor-specific hardware, but is widely
+-	     supported by firmware for smart network devices.
+-
+-	   - On hardware can't implement that protocol, a simple CDC subset
+-	     is used, placing fewer demands on USB.
+-
+-	  RNDIS support is a third option, more demanding than that subset.
+-
+-	  Within the USB device, this gadget driver exposes a network device
+-	  "usbX", where X depends on what other networking devices you have.
+-	  Treat it like a two-node Ethernet link:  host, and gadget.
+-
+-	  The Linux-USB host-side "usbnet" driver interoperates with this
+-	  driver, so that deep I/O queues can be supported.  On 2.4 kernels,
+-	  use "CDCEther" instead, if you're using the CDC option. That CDC
+-	  mode should also interoperate with standard CDC Ethernet class
+-	  drivers on other host operating systems.
+-
+-	  Say "y" to link the driver statically, or "m" to build a
+-	  dynamically linked module called "g_ether".
+-
+-config USB_ETH_RNDIS
+-	bool "RNDIS support"
+-	depends on USB_ETH
+-	default y
+-	help
+-	   Microsoft Windows XP bundles the "Remote NDIS" (RNDIS) protocol,
+-	   and Microsoft provides redistributable binary RNDIS drivers for
+-	   older versions of Windows.
+-
+-	   If you say "y" here, the Ethernet gadget driver will try to provide
+-	   a second device configuration, supporting RNDIS to talk to such
+-	   Microsoft USB hosts.
+-	   
+-	   To make MS-Windows work with this, use Documentation/usb/linux.inf
+-	   as the "driver info file".  For versions of MS-Windows older than
+-	   XP, you'll need to download drivers from Microsoft's website; a URL
+-	   is given in comments found in that info file.
+ 
+ config USB_GADGETFS
+ 	tristate "Gadget Filesystem (EXPERIMENTAL)"
+diff -ru a/drivers/usb/gadget/arcotg_udc_yoshime.c b/drivers/usb/gadget/arcotg_udc_yoshime.c
+--- a/drivers/usb/gadget/arcotg_udc_yoshime.c
++++ b/drivers/usb/gadget/arcotg_udc_yoshime.c
+@@ -3450,7 +3450,8 @@
+ #ifdef CONFIG_MXS_VBUS_CURRENT_DRAW
+ 	fs_initcall(udc_init);
+ #else
+-	module_init(udc_init);
++	/* built in: only after the power chip and charger drivers, like the module */
++	late_initcall(udc_init);
+ #endif
+ static void __exit udc_exit(void)
+ {
+diff -ru a/drivers/usb/gadget/ether.c b/drivers/usb/gadget/ether.c
+--- a/drivers/usb/gadget/ether.c
++++ b/drivers/usb/gadget/ether.c
+@@ -25,9 +25,26 @@
+ #include <linux/kernel.h>
+ #include <linux/utsname.h>
+ 
++#include <linux/init.h>
++#include <linux/moduleparam.h>
++#include <linux/mutex.h>
++
+ #include "u_ether.h"
+ 
++/* Built in, this driver is still switched on and off while running (see "on"
++ * below), so nothing of it may live in memory that is freed after boot. */
++#ifndef MODULE
++#undef __init
++#define __init
++#undef __initdata
++#define __initdata
++#undef __exit
++#define __exit
++#undef __exit_p
++#define __exit_p(x) x
++#endif
+ 
++
+ /*
+  * Ethernet gadget driver -- with CDC and non-CDC options
+  * Builds on hardware support for a full duplex link.
+@@ -384,14 +401,77 @@
+ MODULE_AUTHOR("David Brownell, Benedikt Spanger");
+ MODULE_LICENSE("GPL");
+ 
++/*
++ * /sys/module/g_ether/parameters/on: 1 takes the USB controller, 0 lets it go so
++ * that another gadget (g_file_storage) can be loaded. As a module it starts on,
++ * as before. Built in it starts off and the first ramdisk switches it on, when
++ * everything the controller needs has been set up.
++ */
++#ifdef MODULE
++static int on = 1;
++#else
++static int on;
++#endif
++static int ready;
++static DEFINE_MUTEX(on_lock);
++
++static int switch_gadget(int want)
++{
++	int status = 0;
++
++	if (want) {
++		status = usb_composite_register(&eth_driver);
++		if (status)
++			composite = NULL;	/* or it could never be tried again */
++	} else
++		usb_composite_unregister(&eth_driver);
++	return status;
++}
++
++static int set_on(const char *val, struct kernel_param *kp)
++{
++	int want, status = 0;
++
++	if (!val)
++		return -EINVAL;
++	want = simple_strtol(val, NULL, 0) != 0;
++	if (!ready) {	/* kernel command line */
++		on = want;
++		return 0;
++	}
++	mutex_lock(&on_lock);
++	if (want != on)
++		status = switch_gadget(want);
++	if (!status)
++		on = want;
++	mutex_unlock(&on_lock);
++	return status;
++}
++module_param_call(on, set_on, param_get_int, &on, 0644);
++MODULE_PARM_DESC(on, "1: network over the USB cable, 0: controller free");
++
+ static int __init init(void)
+ {
+-	return usb_composite_register(&eth_driver);
++	int status = 0;
++
++	mutex_lock(&on_lock);
++	if (on)
++		status = switch_gadget(1);
++	if (status)
++		on = 0;
++	ready = 1;
++	mutex_unlock(&on_lock);
++#ifdef MODULE
++	return status;
++#else
++	return 0;	/* can still be switched on later */
++#endif
+ }
+-module_init(init);
++late_initcall(init);
+ 
+ static void __exit cleanup(void)
+ {
+-	usb_composite_unregister(&eth_driver);
++	if (on)
++		usb_composite_unregister(&eth_driver);
+ }
+ module_exit(cleanup);
+diff -ru a/drivers/usb/gadget/u_ether.c b/drivers/usb/gadget/u_ether.c
+--- a/drivers/usb/gadget/u_ether.c
++++ b/drivers/usb/gadget/u_ether.c
+@@ -667,12 +667,12 @@
+ /*-------------------------------------------------------------------------*/
+ 
+ /* initial value, changed by "ifconfig usb0 hw ether xx:xx:xx:xx:xx:xx" */
+-static char *dev_addr;
++static char *dev_addr = "02:4b:45:59:21:f4";	/* fixed, so a computer knows it again */
+ module_param(dev_addr, charp, S_IRUGO);
+ MODULE_PARM_DESC(dev_addr, "Device Ethernet Address");
+ 
+ /* this address is invisible to ifconfig */
+-static char *host_addr;
++static char *host_addr = "02:4b:45:59:21:f5";
+ module_param(host_addr, charp, S_IRUGO);
+ MODULE_PARM_DESC(host_addr, "Host Ethernet Address");
+ 

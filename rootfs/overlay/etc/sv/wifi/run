@@ -1,0 +1,8 @@
+#!/bin/sh
+# Wifi from the networks saved in /data/wifi, without KOReader. In /etc/service.first.
+LOG=/data/log/wifi.log; { mkdir -p /data/log /data/wifi && true >>$LOG; } 2>/dev/null || LOG=/run/kos/log/wifi.log
+# If the settings cannot be written, go on with a copy of them in RAM.
+W=/run/kos/wifi
+echo 2>/dev/null >/data/wifi/.writable || grep -q ' /data/wifi ' /proc/mounts ||
+	{ mkdir -p $W && cp -a /data/wifi/. $W/ && mount --bind $W /data/wifi; }
+exec kos-wifi-keep >>$LOG 2>&1

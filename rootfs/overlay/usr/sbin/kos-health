@@ -1,0 +1,168 @@
+#!/bin/sh
+# Is this start any good? The only place that says so, and the only way back to stock.
+#   login ADDRESS    someone reached a root login from ADDRESS (called by kos-session)
+#   watch            the watchdog (service "probation"): no login in time, back to stock.
+#                    It also runs kos-tend once a minute, for as long as the system runs
+#   stopping         a clean stop is under way (called by kos-shutdown)
+#   failed REASON    this start failed: count it, go back to the stock system now
+#   status           print the state
+# A start is on probation until a root login from another machine was completed, or, when
+# the file /data/trust-boot exists, until the login is ready to be reached. KOReader
+# running, or not, says nothing about health. A trusted start keeps its place in the counter
+# of failed starts, login or not, until KOReader has run for TRUST_RUN seconds.
+# On the system partition (stage C) there is no stock system. The counter is the one of the
+# rescue system in the kernel, which stays in rescue at three. There a confirmed start (trust-boot)
+# is good, and the counter cleared, once KOReader has run for TRUST_RUN seconds, whether or not
+# anyone logged in or the cable works. A clean stop of a good start clears it too.
+# Until stage C is confirmed a login has to come within LOGIN_WINDOW, as in stage A and B: without one
+# the counter is set to three and the Kindle restarts, into rescue and its login. Not so when the
+# settings are only in RAM for this start: then nobody can say whether trust-boot is there.
+# With both kernels in the slot (kernel/gate/GATE.txt) the first sector is a gate that leaves the mark "trying" in the clock
+# chip when it starts our kernel, and takes Amazon's at the next start if the mark is still there. gate() below is the only
+# place that has it taken away. Without a gate, or under Amazon's kernel, it does nothing at all.
+RUN=/run/kos
+TRIES=/data/tries
+STARTS=/data/kernel-starts		# rescue's own, see "stopping"
+GATE=/data/gate			# a trial (gate-slot.sh) puts itself and its module here
+IN_RAM=/run/rescue/settings-in-ram	# partition 3 did not open, see kernel/RESCUE.txt
+LOGIN_WINDOW=600		# seconds from init's start until a login must have happened
+TRUST_RUN=300
+TEND_EVERY=60			# seconds between two rounds of kos-tend
+[ -r /etc/kos/probation.conf ] && . /etc/kos/probation.conf
+up() { cut -d. -f1 /proc/uptime; }
+log() {
+	echo "kos-health: $*"
+	echo "$(date '+%F %T') $(up) s after power on: $*" 2>/dev/null >>/data/log/boot.log
+}
+stage() { sed -n 's/^KOS_STAGE=//p' $RUN/boot.env 2>/dev/null; }
+
+healthy() {
+	[ -e $RUN/healthy ] && return 0
+	echo "$1" >$RUN/healthy
+	[ "$(stage)" = C ] || [ -e /data/trust-boot ] || rm -f $TRIES
+	log "good start, $1"
+	timeout 20 sync
+}
+reachable() {	# the login answers and the cable carries the address the Mac uses
+	[ -e $RUN/init-done ] || return 1
+	[ "$(timeout 5 nc 127.0.0.1 2223 </dev/null 2>/dev/null | head -c 4)" = "SSH-" ] || return 1
+	ip addr show dev usb0 2>/dev/null | grep -q 'inet 10.55.0.2/'
+}
+
+run=0 last= idle=0 STAGE=
+step() {	# two seconds. run = how long KOReader has run without a break. Its service also waits for a missing drive
+	sleep 2
+	# counted in steps, because the clock may run on while the Kindle sleeps
+	pid=$(cat /etc/service/reader/supervise/pid 2>/dev/null)
+	if [ -n "$pid" ] && [ "$pid" = "$last" ] && [ ! -e $RUN/usb-host ] && { [ "$STAGE" != C ] || [ -e $RUN/reading ]; }; then run=$((run + 2)); else run=0; fi
+	last=$pid
+	# not as a child of this shell: its end would cut the next pause short
+	idle=$((idle + 2)); [ $idle -lt "$TEND_EVERY" ] || { idle=0; ( timeout 900 kos-tend & ); }
+}
+cleared() {
+	rm -f $TRIES
+	if [ -e $TRIES ]; then log "the counter could not be cleared"; else log "$1, counter cleared"; fi
+	timeout 20 sync
+}
+settle() {
+	run=0; last=
+	while [ "$run" -lt "$TRUST_RUN" ] && [ -e $TRIES ]; do step; done
+	[ ! -e $TRIES ] || cleared "ran $TRUST_RUN s with KOReader"
+}
+
+# The start proved good to the gate when it is healthy and its place in the counter is cleared, and besides
+#   somebody logged in from another machine, or
+#   KOReader has run for TRUST_RUN seconds, but not in a trial (trial-open): that one needs the login.
+# A login that only answers (trust-boot) is not enough. "passed" looks at the most of this again by itself.
+gate_there() {	# the last line: the name in the header at the start of the slot, byte 266240 + 32
+	[ "$(uname -r)" = 2.6.31-rt11-kos ] && [ -f $GATE/gate-slot.sh ] && [ -f $GATE/kos_gate-ours.ko ] &&
+		[ "$(dd if=/dev/mmcblk0 bs=16 skip=16642 count=1 2>/dev/null | head -c 9)" = "swyr gate" ]
+}
+gate_proved() {
+	[ -e $RUN/healthy ] && [ ! -e $TRIES ] || return 1
+	[ ! -e $RUN/login-ok ] || return 0
+	[ ! -e $GATE/trial-open ] && [ "$run" -ge "$TRUST_RUN" ] && [ -e $RUN/reading ]
+}
+gate() {
+	gate_there || return 0
+	until gate_proved; do step; done
+	for n in 1 2 3; do
+		setsid sh $GATE/gate-slot.sh - - passed >$RUN/gate.log 2>&1 </dev/null; c=$?
+		log "gate: $(tr '\n' ' ' <$RUN/gate.log)(code $c)"
+		[ $c = 4 ] || return 0		# 4: the mark did not go
+		sleep 60
+	done
+}
+
+failed() {	# failed REASON [rescue]
+	log "this start failed: $1"
+	case "$(stage)$2" in
+	A|B|Crescue) ;;
+	*) log "there is no stock system to go back to from here, going on"; return 0 ;;
+	esac
+	# Two marks, each enough by itself: the counter at its limit, on partition 3, and the flag
+	# file on the books drive. The start script reads the counter before it touches anything.
+	# Written through before anything else: the shutdown unloads the wifi driver, which can end badly.
+	echo 3 >$TRIES.new && mv -f $TRIES.new $TRIES && timeout 20 sync
+	[ "$(cat $TRIES 2>/dev/null)" = 3 ] || log "the counter could not be written"
+	if [ -z "$2" ] && grep -q ' /mnt/us ' /proc/mounts; then
+		echo "swyr went back to Amazon's system by itself: $1" 2>/dev/null >/mnt/us/BOOT_STOCK
+	fi
+	for f in $RUN/init.log $RUN/log/*.log; do [ -f "$f" ] && cp "$f" "/data/log/failed-${f##*/}" 2>/dev/null; done
+	kos-shutdown reboot
+}
+
+unproven() { [ ! -e $RUN/healthy ] && [ ! -e /data/trust-boot ] && [ ! -e $IN_RAM ]; }
+watch_c() {
+	STAGE=C start=$(cat $RUN/probation-start)
+	while [ "$run" -lt "$TRUST_RUN" ] || unproven; do
+		step
+		[ -e $RUN/healthy ] || [ ! -e /data/trust-boot ] || ! reachable || healthy "trusted, login ready"
+		if unproven && [ $(($(up) - start)) -ge "$LOGIN_WINDOW" ]; then
+			failed "no root login within $LOGIN_WINDOW s" rescue
+			sleep 300		# a restart that hangs: try again later
+			start=$(up)
+		fi
+	done
+	healthy "ran $TRUST_RUN s with KOReader"
+	[ ! -e $TRIES ] || cleared "ran $TRUST_RUN s with KOReader"
+}
+
+watch() {
+	[ -s $RUN/probation-start ] || up >$RUN/probation-start
+	if [ "$(stage)" = C ]; then watch_c; return; fi
+	start=$(cat $RUN/probation-start)
+	while [ ! -e $RUN/healthy ]; do
+		if [ -e /data/trust-boot ] && reachable; then healthy "trusted, login ready"; break; fi
+		if [ $(($(up) - start)) -ge "$LOGIN_WINDOW" ]; then
+			failed "no root login within $LOGIN_WINDOW s"
+			sleep 300		# a restart that hangs: try again later
+			up >$RUN/probation-start; start=$(cat $RUN/probation-start)
+		fi
+		step
+	done
+	[ ! -e $TRIES ] || settle
+}
+
+case "${1:-}" in
+login) [ -e $RUN/login-ok ] || echo "$2" >$RUN/login-ok; healthy "root login from $2" ;;
+watch)
+	# from here on this service ends a start that fails, see /sbin/init
+	F=/sys/devices/platform/mxc_wdt.0/mxc_wdt_kernel_feed; [ ! -e $F ] || echo always >$F
+	watch
+	gate
+	while :; do sleep "$TEND_EVERY"; timeout 900 kos-tend; done ;;
+stopping)
+	if [ "$(stage)" = C ] && [ -e $RUN/healthy ] && [ -e $TRIES ]; then
+		# Rescue takes a counter that is gone as the word that this kernel proved good, and its last resort is chosen by ten of
+		# these (kernel/gate/GATE.txt). A login that only answers is not that word: say so, as leave-rescue does.
+		[ -e $RUN/login-ok ] || [ ! -s $STARTS ] || sed -i 's/^\([0-9]*\) started /\1 left /' $STARTS || rm -f $STARTS
+		cleared "clean stop of a good start"
+	fi ;;
+failed) failed "${2:-no reason given}" ;;
+status)
+	if [ -e $RUN/healthy ]; then echo "healthy: $(cat $RUN/healthy)"
+	else echo "on probation: $(($(up) - $(cat $RUN/probation-start 2>/dev/null || up))) of $LOGIN_WINDOW s"; fi
+	echo "failed starts counted: $(cat $TRIES 2>/dev/null || echo 0)" ;;
+*) echo "usage: kos-health {login ADDRESS|watch|stopping|failed REASON|status}" >&2; exit 2 ;;
+esac

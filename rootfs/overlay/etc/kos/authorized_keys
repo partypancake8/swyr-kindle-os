@@ -1,0 +1,2 @@
+# Put your own public key here before building, one per line.
+# This public copy holds no key: the login takes the keys in this file and no password.

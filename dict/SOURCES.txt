@@ -1,0 +1,40 @@
+SOURCES OF THE DICTIONARIES (all fetched 2026-12-25; the set is for personal use)
+
+1. Dictionary
+   English Wiktionary, machine readable extract by kaikki.org (wiktextract), extracted 2026-10-30 from the
+   enwiktionary dump of 2026-10-01.
+   https://kaikki.org/dictionary/English/kaikki.org-dictionary-English.jsonl.gz
+   534,186,395 bytes, unpacked 3,431,211,190 bytes, gzip check passed, both sizes as the server gives them.
+   Licence: CC BY-SA 4.0 and GFDL (Wiktionary contributors).
+
+2. Encyclopedia
+   Opening sections of English Wikipedia, Kiwix file "all articles, mini", September 2026.
+   https://download.kiwix.org/zim/wikipedia/wikipedia_en_all_mini_2026-09.zim
+   14,386,799,064 bytes, SHA-256 350d8956ee3d7abe2839c464c3a983f93d6934a16c7f04b10715b49439dfd349 (matches the server's).
+   Licence: CC BY-SA 4.0 (Wikipedia contributors).
+   Why this file: the first build used the smaller "top 1 million articles, mini", November 2026
+   (wikipedia_en_top1m_mini_2026-11.zim, 5,217,311,577 bytes, SHA-256
+   5b1e992139023362715de9eedbb366a23d95849c513c53e955a943b7f5efc517). It lacks articles that
+   people do read. Which articles go on the Kindle is decided here instead: those named in a phrase list, which can be
+   made from any texts (book_phrases.py), then the most read ones (3.), as far as the room goes.
+
+3. Which articles are read most
+   Wikimedia page views, user traffic, of 2026-12-02 and 2026-05-20.
+   https://dumps.wikimedia.org/other/pageview_complete/2026/2026-12/pageviews-20261202-user.bz2
+   https://dumps.wikimedia.org/other/pageview_complete/2026/2026-05/pageviews-20260520-user.bz2
+   541,480,895 and 765,323,746 bytes, sizes as on the server, bzip2 check passed. Licence: CC0.
+
+4. Money and business: a public finance glossary (terms of two or more words; single words went into the dictionary's articles)
+   Investor.gov glossary of the US Securities and Exchange Commission. Public domain (US government).
+   https://www.investor.gov/introduction-investing/investing-basics/glossary
+   Futures glossary of the US Commodity Futures Trading Commission. Public domain (US government).
+   https://www.cftc.gov/LearnAndProtect/AdvisoriesAndArticles/CFTCGlossary/index.htm
+   OpenStax key terms: Principles of Economics 3e, Entrepreneurship, Principles of Finance. The pages say
+   CC BY-NC-SA 4.0, so this layer is not for sale.
+   https://openstax.org/books/<book>/pages/<chapter>-key-terms
+
+5. Words from your books
+   An optional small dictionary that you write yourself, for words that no dictionary has: book_words.txt, one word a line as
+   "name | other forms | where it is from | text". The file is not in this repo.
+
+Tools: Python 3.15, selectolax, libzim, dictzip 1.13.3, sdcv 0.5.5. Order of the build: see build.sh.

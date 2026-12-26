@@ -1,0 +1,16 @@
+#!/bin/sh
+# DHCP result: address, route, name servers, then the clock.
+[ -n "$1" ] || exit 1
+case "$1" in
+	deconfig) ifconfig "$interface" 0.0.0.0 ;;
+	bound|renew)
+		[ "$1" = renew ] || echo "$(date '+%F %T') wifi: address $ip, $(cut -d. -f1 /proc/uptime) s after power on" >>/data/log/wifi.log
+		ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" ${broadcast:+broadcast "$broadcast"}
+		while route del default dev "$interface" 2>/dev/null; do :; done
+		for r in $router; do route add default gw "$r" dev "$interface" && break; done
+		{ [ -n "$domain" ] && echo "search $domain"; for d in $dns; do echo "nameserver $d"; done; } >/etc/resolv.conf.new
+		mv /etc/resolv.conf.new /etc/resolv.conf
+		[ "$1" = bound ] && /usr/sbin/kos-time sync </dev/null >>/data/log/wifi.log 2>&1 &
+		;;
+esac
+exit 0

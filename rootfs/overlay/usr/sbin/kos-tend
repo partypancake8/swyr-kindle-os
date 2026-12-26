@@ -1,0 +1,96 @@
+#!/bin/sh
+# One round of looking after a system that runs for months. Called once a minute by the service
+# "probation" (kos-health). Every part may fail without harm, the next round comes.
+#   the power service answers, or it is started again
+#   the books drive has not turned read only
+#   logs do not grow without end
+#   the clock is asked for until a time server has answered once
+#   once a week a copy of settings and reading progress on partition 3
+RUN=/run/kos
+LOGS_EVERY=3600 LOG_MAX=300000		# seconds between two looks at the logs, bytes a log may have
+CLOCK_EVERY=600				# seconds between two tries to get the time
+COPY_AFTER=600				# seconds after power on before the first copy
+[ -r /etc/kos/probation.conf ] && . /etc/kos/probation.conf
+exec 8>$RUN/tend.lock
+flock -n 8 || exit 0
+[ ! -e $RUN/stopping ] || exit 0
+now=$(cut -d. -f1 /proc/uptime)
+log() { echo "$(date '+%F %T') $now s after power on: kos-tend: $*" 2>/dev/null >>/data/log/boot.log; }
+due() {	# due NAME SECONDS: that long ago since it was last due, or never
+	l=$(cat $RUN/tend.$1 2>/dev/null)
+	[ -z "$l" ] || [ $((now - l)) -ge "$2" ] || return 1
+	echo "$now" >$RUN/tend.$1
+}
+
+# kosd hanging without ending: nobody else would notice. Three rounds, as it may be busy writing.
+if [ -S /run/kosd.sock ]; then
+	if timeout -k 2 10 lipc-get-prop -q com.lab126.powerd state >/dev/null 2>&1; then rm -f $RUN/tend.mute
+	else
+		echo x >>$RUN/tend.mute
+		if [ "$(wc -l <$RUN/tend.mute)" -ge 3 ]; then
+			log "the power service does not answer, starting it again"
+			rm -f $RUN/tend.mute
+			sv -w 5 force-restart /etc/service/kosd >/dev/null 2>&1
+		fi
+	fi
+fi
+
+if [ -r $RUN/boot.env ] && [ ! -e $RUN/usb-host ]; then
+	if [ "$(kos-storage state)" != readonly ]; then rm -f $RUN/tend.readonly
+	elif [ ! -e $RUN/tend.readonly ]; then
+		: >$RUN/tend.readonly
+		kos-notice "The books drive has an error and is now read only: reading progress is not saved. Restart swyr, the drive is repaired at the start."
+	fi
+fi
+
+# In place, because the programs keep their logs open (all of them append).
+if [ ! -e $RUN/tend.logs ]; then echo "$now" >$RUN/tend.logs	# init has just done it
+elif due logs "$LOGS_EVERY"; then
+	for f in /data/log/* $RUN/log/*; do
+		[ -f "$f" ] && [ "$(stat -c %s "$f")" -gt "$LOG_MAX" ] || continue
+		tail -c 100000 "$f" >$RUN/tend.cut && cat $RUN/tend.cut >"$f"
+		rm -f $RUN/tend.cut
+	done
+fi
+
+if [ ! -e $RUN/clock-set ] && ip addr show dev wlan0 2>/dev/null | grep -q 'inet ' && due clock "$CLOCK_EVERY"; then
+	kos-time sync </dev/null 2>/dev/null >>/data/log/wifi.log	# only when it worked: this may go on for ever
+fi
+
+# Settings, history and the .sdr folders beside the books: small, and gone with the storage chip's
+# partition otherwise. To put them back: tar -xzf /data/backup/reading.tar.gz -C /mnt/us
+B=/data/backup LIMIT=5000000
+# What did not work now will not work in an hour either, and each try writes up to 5 MB: a week, as after
+# a copy that worked. The mark is on partition 3, so that it holds over a restart.
+no_copy() {
+	log "no copy of reading progress: $1"
+	: >$B/failed
+	[ -z "$2" ] || kos-notice "$2"
+}
+copy() {
+	cd /mnt/us && [ -s koreader/settings.reader.lua ] || return
+	mkdir -p $B
+	[ "$(df -Pk /data | awk 'NR == 2 { print $4 }')" -ge 10240 ] || { no_copy "less than 10 MB free in /data" "No weekly copy of your settings and reading progress was made: less than 10 MB are left in the settings storage."; return; }
+	{
+		for f in koreader/settings.reader.lua koreader/history.lua koreader/defaults.custom.lua koreader/settings \
+			koreader/docsettings koreader/hashdocsettings; do [ ! -e $f ] || echo $f; done
+		find . -path ./koreader-app -prune -o -type d -name '*.sdr' -prune -print | sed 's,^\./,,'
+	} >$RUN/tend.list
+	nice -n 19 tar -czf - -T $RUN/tend.list 2>/dev/null | head -c $((LIMIT + 1)) >$B/new
+	n=$(gzip -t <$B/new 2>/dev/null && tar -tzf $B/new 2>/dev/null | grep -c '\.sdr/[^/]*[^/]$')
+	have=$(tar -tzf $B/reading.tar.gz 2>/dev/null | grep -c '\.sdr/[^/]*[^/]$')
+	if [ "$(stat -c %s $B/new 2>/dev/null || echo 0)" -gt $LIMIT ]; then
+		no_copy "it is over $LIMIT bytes" "Your KOReader settings and reading progress have become too big for the weekly copy. None was made. Look for big files in koreader/settings on the books drive."
+	elif [ -z "$n" ]; then no_copy "packing it did not work" "The weekly copy of your settings and reading progress did not work."
+	elif [ "$n" = 0 ] && [ "${have:-0}" -gt 0 ]; then no_copy "none on the drive any more, the old copy stays"
+	else
+		rm -f $B/failed
+		[ ! -e $B/reading.tar.gz ] || mv -f $B/reading.tar.gz $B/reading.old.tar.gz
+		mv $B/new $B/reading.tar.gz && log "copied reading progress ($n files of books)"
+		sync
+	fi
+	rm -f $B/new $RUN/tend.list
+}
+if [ "$now" -ge "$COPY_AFTER" ] && [ -r $RUN/boot.env ] && [ ! -e $RUN/usb-host ] && [ "$(kos-storage state)" != missing ] &&
+	[ -z "$(find $B/reading.tar.gz $B/failed -mtime -7 2>/dev/null)" ] && due copy 3600; then copy; fi
+exit 0

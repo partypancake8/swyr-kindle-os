@@ -1,0 +1,39 @@
+#!/bin/busybox sh
+# flash-root FILE    ("-" reads it from standard input; .gz is recognised either way)
+# Writes a system image (ext3) over partition 1 and reads it back.
+DEV=${KOS_ROOTDEV:-/dev/mmcblk0p1}
+T=/tmp/flash-root
+no() { echo "nothing written: $*"; exit 1; }
+f=$1
+[ -n "$f" ] || { echo "usage: flash-root FILE   (or - for standard input)"; exit 2; }
+[ -n "$KOS_ROOTDEV" ] || grep -q 'MX50 YOSHIME' /proc/cpuinfo || no "this is not a Paperwhite 1"
+umount /newroot 2>/dev/null
+grep -q "^$DEV " /proc/mounts && no "$DEV is in use"
+if [ "$f" != - ]; then [ -s "$f" ] || no "no such file: $f"; exec <"$f"; fi
+if [ -b "$DEV" ]; then room=$(blockdev --getsize64 "$DEV"); else room=$(stat -c %s "$DEV"); fi
+mkdir -p $T; rm -f $T/sum $T/len $T/fifo1 $T/fifo2 $T/said $T/no $T/dd
+dd bs=1 count=2 of=$T/two 2>/dev/null
+unpack=cat; [ "$(od -An -tx1 $T/two | tr -d ' \n')" = 1f8b ] && unpack="gzip -dc"
+mkfifo $T/fifo1 $T/fifo2
+sha256sum <$T/fifo1 >$T/sum &
+wc -c <$T/fifo2 >$T/len &
+cat $T/two - | { $unpack || echo "the image is damaged (gzip)" >$T/said; } | {
+	dd bs=4096 count=1 iflag=fullblock of=$T/head 2>/dev/null
+	if [ "$(od -An -tx1 -j1080 -N2 $T/head | tr -d ' \n')" != 53ef ]; then echo "not a system image (ext3)" >$T/no
+	else
+		blocks=$((0x$(od -An -tx4 -j1028 -N4 $T/head | tr -d ' ')))
+		bs=$((1024 << 0x$(od -An -tx4 -j1048 -N4 $T/head | tr -d ' ')))
+		[ $((blocks * bs)) -le "$room" ] || echo "a file system of $((blocks * bs)) bytes does not fit in $room" >$T/no
+	fi
+	if [ -e $T/no ]; then : >$T/fifo1; : >$T/fifo2; cat >/dev/null
+	else cat $T/head - | tee $T/fifo1 $T/fifo2 | dd of="$DEV" bs=65536 iflag=fullblock conv=notrunc 2>$T/dd || echo "writing failed: $(cat $T/dd)" >$T/said; fi
+}
+i=0; while { [ ! -s $T/sum ] || [ ! -s $T/len ]; } && [ $i -lt 600 ]; do usleep 100000; i=$((i + 1)); done
+sync
+[ -e $T/no ] && no "$(cat $T/no)"
+bad() { echo "$*"; echo "THE SYSTEM PARTITION IS NOT GOOD. Run this again before restarting."; exit 1; }
+[ -e $T/said ] && bad "$(cat $T/said)"
+len=$(cat $T/len)
+[ -n "$KOS_ROOTDEV" ] || echo 3 >/proc/sys/vm/drop_caches
+[ "$(head -c "$len" "$DEV" | sha256sum)" = "$(cat $T/sum)" ] || bad "what was read back differs"
+echo "system written and read back: $len bytes, sha256 $(cut -d' ' -f1 $T/sum)"

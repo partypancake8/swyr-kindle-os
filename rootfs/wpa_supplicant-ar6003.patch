@@ -1,0 +1,68 @@
+wpa_supplicant 2.10 with the Kindle's wifi driver (ar6003, wireless extensions). Seen on the Kindle
+2026-12-24, install/STAGE-A-RUN3.txt: a well chip and a known network, and still no connection.
+1. The driver refuses IW_AUTH_MFP. wpa_supplicant took each join for failed and gave it 5 s, not 10.
+2. The driver reports the end of the old network name as a disconnection while the new join is under
+   way. wpa_supplicant took that for a failed join, scanned, and cancelled the join by trying again;
+   after four of those it leaves the network alone.
+
+--- a/src/drivers/driver_wext.c
++++ b/src/drivers/driver_wext.c
+@@ -459,10 +459,26 @@
+ 				drv->assoc_req_ies = NULL;
+ 				os_free(drv->assoc_resp_ies);
+ 				drv->assoc_resp_ies = NULL;
++				/* swyr: the first one right after a join began is
++				 * the old name going, not the join failing. If it
++				 * was the join, its time limit tries again. */
++				if (drv->join_drop) {
++					struct os_reltime now;
++
++					drv->join_drop = 0;
++					os_get_reltime(&now);
++					if (!os_reltime_expired(
++						    &now, &drv->join_start, 1)) {
++						wpa_printf(MSG_DEBUG, "WEXT: "
++							   "old network dropped");
++						break;
++					}
++				}
+ 				wpa_supplicant_event(drv->ctx, EVENT_DISASSOC,
+ 						     NULL);
+ 
+ 			} else {
++				drv->join_drop = 0;
+ 				wpa_driver_wext_event_assoc_ies(drv);
+ 				wpa_supplicant_event(drv->ctx, EVENT_ASSOC,
+ 						     NULL);
+@@ -2207,11 +2223,19 @@
+ 		value = IW_AUTH_MFP_REQUIRED;
+ 		break;
+ 	};
+-	if (wpa_driver_wext_set_auth_param(drv, IW_AUTH_MFP, value) < 0)
++	/* swyr: ar6003 knows no management frame protection and refuses this on
++	 * every join. That is only a failure where the network asks for it. */
++	if (wpa_driver_wext_set_auth_param(drv, IW_AUTH_MFP, value) < 0 &&
++	    params->mgmt_frame_protection == MGMT_FRAME_PROTECTION_REQUIRED)
+ 		ret = -1;
+ 	if (params->freq.freq &&
+ 	    wpa_driver_wext_set_freq(drv, params->freq.freq) < 0)
+ 		ret = -1;
++	/* swyr: a new name makes the driver drop the one before, which is the
++	 * random name of wpa_driver_wext_disconnect() as a rule, and it reports
++	 * that as a disconnection. Its place is noted for the event below. */
++	os_get_reltime(&drv->join_start);
++	drv->join_drop = !drv->cfg80211;
+ 	if (!drv->cfg80211 &&
+ 	    wpa_driver_wext_set_ssid(drv, params->ssid, params->ssid_len) < 0)
+ 		ret = -1;
+--- a/src/drivers/driver_wext.h
++++ b/src/drivers/driver_wext.h
+@@ -34,6 +34,8 @@
+ 	/* for set_auth_alg fallback */
+ 	int use_crypt;
+ 	int auth_alg_fallback;
++	int join_drop; /* swyr: a join began, no event since */
++	struct os_reltime join_start;
+ 
+ 	int operstate;
+ 

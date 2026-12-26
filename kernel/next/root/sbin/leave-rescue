@@ -1,0 +1,27 @@
+#!/bin/busybox sh
+# Clears every reason this ramdisk had to stay and restarts the Kindle.
+[ ! -s /run/hold ] || { echo "not restarting: $(cat /run/hold)"; exit 1; }
+# not for one that was killed, and not for longer than an hour (init has the same)
+read -r t _ </proc/uptime; w=$(cat /run/writing 2>/dev/null)
+[ -z "$w" ] || [ $((${t%%.*} - w)) -ge 3600 ] || ! pidof flash-root >/dev/null || { echo "not restarting: flash-root is writing the system"; exit 1; }
+# what crashed three starts is not touched here either. The note about it goes last: if this crashes, rescue still stays
+g=$(start-note get looks); case "$g" in *" 3") g=${g%% *} ;; *) g= ;; esac
+if grep -q ' /p3 ' /proc/mounts; then mount -o remount,rw /p3; elif [ "$g" != settings ]; then mount -t ext3 -o noatime /dev/mmcblk0p3 /p3; fi
+if grep -q ' /p3 ' /proc/mounts; then
+	rm -f /p3/kindle-os/rescue-dark /p3/kindle-os/rescue-rewrites /p3/kindle-os/unheard
+	# the cleared counter is no word about the start before it (init, kernel-starts)
+	[ ! -s /p3/kindle-os/kernel-starts ] || sed -i 's/^\([0-9]*\) started /\1 left /' /p3/kindle-os/kernel-starts
+	rm -f /p3/kindle-os/tries && echo "start counter cleared"
+else echo "partition 3 is left alone, its start counter stays"
+fi
+if [ "$g" != books ] && [ "$g" != settings ] && mount-books rw; then
+	for f in /mnt/us/[Rr][Ee][Ss][Cc][Uu][Ee] /mnt/us/[Rr][Ee][Ss][Cc][Uu][Ee].[Tt][Xx][Tt]; do
+		[ -f "$f" ] && rm "$f" && echo "removed $f"
+	done
+	mount-books off
+fi
+umount /p3; umount /newroot 2>/dev/null
+sync
+start-note clear
+echo "restarting"
+( sleep 1; reboot -f ) >/dev/null 2>&1 &

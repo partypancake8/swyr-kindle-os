@@ -1,0 +1,4 @@
+#!/bin/sh
+# The USB cable as a network, kept up. In /etc/service.first: starts before everything else.
+LOG=/data/log/cable.log; { mkdir -p /data/log && true >>$LOG; } 2>/dev/null || LOG=/run/kos/log/cable.log
+exec kos-usb keep >>$LOG 2>&1
